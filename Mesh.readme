@@ -1,0 +1,36 @@
+Short:        RTG wireframe demo for 68040/68060
+Author:       Ranzbak (idea), Kloot (code, music)
+Type:         demo/misc
+Version:      1.0
+Architecture: m68k-amigaos >= 3.0.0
+Requires:     68040 or 68060 with FPU, Picasso96
+
+MESH
+
+A lonely mesh node in the dunes of The Hague sends a ping. A friend
+answers, then the city, the country, Europe and the whole globe.
+
+Three minutes of white wireframe with a ProTracker module, made for
+the OpenAARS Minimig.
+
+You need:
+
+- a 68040 or 68060 with FPU
+- Kickstart 3.0 or newer
+- Picasso96 with a 640x480 mode in 8 bit
+- 280 KB of free chip RAM
+
+Copy the Mesh drawer to any place and double-click the icon in it, or
+start it from a Shell:
+
+    Mesh [HIRES] [STATS] [FROM <pattern>]
+
+    HIRES    1280x720 in place of 640x480
+    STATS    print the frame rate of every part at the end
+    FROM n   start at part n (0-24)
+
+ESC, a mouse button or CTRL-C ends the demo. The picture follows the
+music: a slower machine shows fewer frames and stays in time.
+
+The logos in the credits belong to their groups. The coastlines come
+from Natural Earth (public domain).

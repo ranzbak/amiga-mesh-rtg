@@ -1,0 +1,336 @@
+/* Mesh on the Amiga: a Picasso96 screen with three buffers, the palette, the
+   music from a CIA timer, and the way out. The OS stays alive. */
+#include <exec/exec.h>
+#include <exec/execbase.h>
+#include <dos/dosextens.h>
+#include <workbench/startup.h>
+#include <intuition/intuition.h>
+#include <graphics/gfxbase.h>
+#include <hardware/custom.h>
+#include <hardware/cia.h>
+#include <hardware/dmabits.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/intuition.h>
+#include <proto/graphics.h>
+#include <proto/cia.h>
+#include "gfx.h"
+#include "player.h"
+#include "scene.h"
+
+#define custom ((volatile struct Custom *)0xdff000)
+#define ciaa   ((volatile struct CIA *)0xbfe001)
+#define ciab   ((volatile struct CIA *)0xbfd000)
+
+struct ExecBase *SysBase;
+struct DosLibrary *DOSBase;
+struct IntuitionBase *IntuitionBase;
+struct GfxBase *GfxBase;
+static struct Library *P96Base;
+
+__attribute__((used)) static const char ver[] = "$VER: Mesh 1.0 (21.12.2026)";
+
+__asm__(".section .rodata\n.balign 4\nmodule: .incbin \"music/mesh.mod\"\nmodule_end: .balign 4\n.text");
+extern const u8 module[], module_end[];
+
+void *memset(void *d, int v, unsigned long n) { u8 *p = d; while (n--) { *p++ = v; __asm__ volatile(""); } return d; }
+void *memcpy(void *d, const void *s, unsigned long n) { u8 *p = d; const u8 *q = s; while (n--) { *p++ = *q++; __asm__ volatile(""); } return d; }
+
+/* ----------------------------------------------- the four Picasso96 calls */
+struct RenderInfo { UBYTE *Memory; WORD BytesPerRow, pad; ULONG RGBFormat; };
+#define TAG_P96(n) (TAG_USER + 96 + (n))
+static ULONG p96BestModeIDTagList(struct TagItem *t)
+{
+	register ULONG d0 __asm("d0"); register void *a0 __asm("a0") = t; register struct Library *a6 __asm("a6") = P96Base;
+	__asm__ volatile("jsr -0x3c(%%a6)" : "=r"(d0), "+r"(a0) : "r"(a6) : "d1", "a1", "cc", "memory");
+	return d0;
+}
+static LONG p96LockBitMap(struct BitMap *b, struct RenderInfo *r)
+{
+	register LONG d0 __asm("d0") = sizeof *r; register void *a0 __asm("a0") = b; register void *a1 __asm("a1") = r;
+	register struct Library *a6 __asm("a6") = P96Base;
+	__asm__ volatile("jsr -0x30(%%a6)" : "+r"(d0), "+r"(a0), "+r"(a1) : "r"(a6) : "d1", "cc", "memory");
+	return d0;
+}
+static void p96UnlockBitMap(struct BitMap *b, LONG lock)
+{
+	register LONG d0 __asm("d0") = lock; register void *a0 __asm("a0") = b; register struct Library *a6 __asm("a6") = P96Base;
+	__asm__ volatile("jsr -0x36(%%a6)" : "+r"(d0), "+r"(a0) : "r"(a6) : "d1", "a1", "cc", "memory");
+}
+
+/* ----------------------------------------------------------------- the music */
+/* One CIA-B timer runs a cycle of three periods, 50 times a second: tick and
+   DMA off, DMA on, then the loop pointers. The CIA takes a new latch value at
+   the next underflow, so each interrupt sets the period after the next. */
+#define ECLOCKS (709379 / 50)
+#define SHORTP  500                             /* 0.7 ms: a word at the lowest note */
+static struct Library *ciares;
+static struct Interrupt ciaint;
+static int timer = -1;                          /* 0 A, 1 B */
+static struct Task *me;
+static ULONG tickmask;
+static u8 *chipmod;
+
+static void latch(unsigned v)
+{
+	if (timer) { ciab->ciatblo = v; ciab->ciatbhi = v >> 8; }
+	else       { ciab->ciatalo = v; ciab->ciatahi = v >> 8; }
+}
+
+static void irq(void)
+{
+	static int phase;
+	static UWORD on;
+	int i;
+
+	switch (phase) {
+	case 0:
+		mod_tick();
+		for (on = i = 0; i < 4; i++) if (mod_ch[i].trig) on |= 1 << i;
+		custom->dmacon = on;
+		for (i = 0; i < 4; i++) {
+			Chan *c = mod_ch + i;
+			if (c->trig) { custom->aud[i].ac_ptr = (UWORD *)c->ptr; custom->aud[i].ac_len = c->len; }
+			if (c->per) custom->aud[i].ac_per = c->per;
+			custom->aud[i].ac_vol = c->vol;
+		}
+		latch(SHORTP);
+		Signal(me, tickmask);
+		break;
+	case 1:
+		custom->dmacon = DMAF_SETCLR | on;
+		latch(ECLOCKS - 2 * SHORTP);
+		break;
+	case 2:
+		for (i = 0; i < 4; i++) if (on >> i & 1) {
+			custom->aud[i].ac_ptr = (UWORD *)mod_ch[i].lptr;
+			custom->aud[i].ac_len = mod_ch[i].llen ? mod_ch[i].llen : 1;
+		}
+		latch(SHORTP);
+	}
+	if (++phase == 3) phase = 0;
+}
+
+static int music_start(void)
+{
+	int t;
+	ciaint.is_Node.ln_Type = NT_INTERRUPT;
+	ciaint.is_Node.ln_Name = "Mesh music";
+	ciaint.is_Code = (void (*)())irq;
+	if (!(ciares = OpenResource((STRPTR)"ciab.resource"))) return 0;
+	Disable();
+	for (t = 0; t < 2 && timer < 0; t++)
+		if (!AddICRVector(ciares, t ? CIAICRB_TB : CIAICRB_TA, &ciaint)) timer = t;
+	if (timer >= 0) {
+		custom->dmacon = DMAF_AUDIO;
+		custom->adkcon = 0xff;                  /* no modulation between channels */
+		if (timer) ciab->ciacrb = ciab->ciacrb & 0x80;
+		else ciab->ciacra = ciab->ciacra & 0xc0;
+		latch(SHORTP);
+		if (timer) ciab->ciacrb |= CIACRBF_LOAD | CIACRBF_START;
+		else ciab->ciacra |= CIACRAF_LOAD | CIACRAF_START;
+	}
+	Enable();
+	return timer >= 0;
+}
+
+static void music_stop(void)
+{
+	int i;
+	if (timer < 0) return;
+	Disable();
+	if (timer) ciab->ciacrb &= ~CIACRBF_START; else ciab->ciacra &= ~CIACRAF_START;
+	RemICRVector(ciares, timer ? CIAICRB_TB : CIAICRB_TA, &ciaint);
+	custom->dmacon = DMAF_AUDIO;
+	for (i = 0; i < 4; i++) custom->aud[i].ac_vol = 0;
+	timer = -1;
+	Enable();
+}
+
+/* ---------------------------------------------------------------- the screen */
+static struct Screen *scr;
+static struct Window *win;
+static struct ScreenBuffer *sb[3];
+static ULONG lut[1 + 768 + 1];
+static UWORD *blank;
+static void *fbmem;
+
+static void palette(void)
+{
+	int i;
+	lut[0] = 256L << 16;
+	for (i = 0; i < 768; i++) lut[1 + i] = pal[i] * 0x01010101UL;
+	LoadRGB32(&scr->ViewPort, lut);
+}
+
+/* Copy the cells that were drawn to the card, and make them black again here. */
+static void blit(struct BitMap *bm)
+{
+	struct RenderInfo ri;
+	LONG lock = p96LockBitMap(bm, &ri);
+	int x, y;
+	ULONG *f = (ULONG *)cell;
+
+	for (y = 0; y < H; y++) {
+		ULONG *s = (ULONG *)(fb + (long)y * W), *d = (ULONG *)(ri.Memory + (long)y * ri.BytesPerRow);
+		for (x = W >> 6; x; x--, f++, s += 16, d += 16) {
+			ULONG m = *f;
+			int k;
+			if (!m) continue;
+			*f = 0;
+			for (k = 0; k < 16; k += 4, m <<= 8)
+				if (m >> 24) {
+					if (lock) { d[k] = s[k]; d[k + 1] = s[k + 1]; d[k + 2] = s[k + 2]; d[k + 3] = s[k + 3]; }
+					s[k] = s[k + 1] = s[k + 2] = s[k + 3] = 0;
+				}
+		}
+	}
+	if (lock) p96UnlockBitMap(bm, lock);
+}
+
+static const char *run(int hires, int stats, int from)
+{
+	static struct RastPort rp;
+	static UWORD frames[DEMO_TICKS / PATTERN_TICKS];
+	struct TagItem mt[] = {
+		{ TAG_P96(3), 0 }, { TAG_P96(4), 0 }, { TAG_P96(5), 8 },        /* width, height, depth */
+		{ TAG_P96(1), 1UL << 1 }, { TAG_DONE, 0 } };                    /* RGBFB_CLUT only */
+	ULONG id, smp;
+	long last = -1, now = 0, drawn = 0, i;
+	int b = 0;
+
+	if ((SysBase->AttnFlags & (AFF_68040 | AFF_FPU40)) != (AFF_68040 | AFF_FPU40))
+		return "Mesh needs a 68040 or 68060 with FPU.";
+	if (!(P96Base = OpenLibrary((STRPTR)"Picasso96API.library", 2)))
+		return "Mesh needs Picasso96.";
+	W = hires ? 1280 : 640; H = hires ? 720 : 480;
+	mt[0].ti_Data = W; mt[1].ti_Data = H;
+	if ((id = p96BestModeIDTagList(mt)) == (ULONG)INVALID_ID)
+		return hires ? "No 1280x720 8 bit Picasso96 mode." : "No 640x480 8 bit Picasso96 mode.";
+
+	smp = module_end - module;
+	if (!(chipmod = AllocMem(smp, MEMF_CHIP))) return "Not enough chip RAM for the music.";
+	CopyMem((APTR)module, chipmod, smp);
+	if (!mod_init(chipmod, smp)) return "Bad module.";
+	for (i = 0; i < from * PATTERN_TICKS && i < DEMO_TICKS; i++) mod_tick();
+	if (!(fbmem = AllocVec((long)W * H + 16, MEMF_ANY | MEMF_CLEAR)) ||
+	    !(cell = AllocVec((long)W * H / 16, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
+	fb = (u8 *)(((ULONG)fbmem + 15) & ~15UL);
+	blank = AllocVec(12, MEMF_CHIP | MEMF_CLEAR);
+	gfx_init(); scene_init();
+
+	lut[0] = 256L << 16;
+	scr = OpenScreenTags(NULL, SA_DisplayID, id, SA_Width, W, SA_Height, H, SA_Depth, 8, SA_Type, CUSTOMSCREEN,
+			     SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Draggable, FALSE, SA_Colors32, (ULONG)lut,
+			     SA_Title, (ULONG)"Mesh", TAG_DONE);
+	if (!scr) return "Cannot open the screen.";
+	palette();
+	win = OpenWindowTags(NULL, WA_CustomScreen, (ULONG)scr, WA_Left, 0, WA_Top, 0, WA_Width, W, WA_Height, H,
+			     WA_Borderless, TRUE, WA_Backdrop, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_NoCareRefresh, TRUE,
+			     WA_SimpleRefresh, TRUE, WA_IDCMP, IDCMP_VANILLAKEY | IDCMP_MOUSEBUTTONS, TAG_DONE);
+	if (!win) return "Cannot open the window.";
+	if (blank) SetPointer(win, blank, 1, 16, 0, 0);
+	sb[0] = AllocScreenBuffer(scr, NULL, SB_SCREEN_BITMAP);
+	sb[1] = AllocScreenBuffer(scr, NULL, 0);
+	sb[2] = AllocScreenBuffer(scr, NULL, 0);
+	if (!sb[0] || !sb[1] || !sb[2]) return "Not enough memory on the graphics card.";
+	InitRastPort(&rp);
+	SetAPen(&rp, 0);
+	for (i = 0; i < 3; i++) { rp.BitMap = sb[i]->sb_BitMap; RectFill(&rp, 0, 0, W - 1, H - 1); }
+
+	me = FindTask(NULL);
+	i = AllocSignal(-1);
+	if (i < 0) return "No signal.";
+	tickmask = 1UL << i;
+	SetTaskPri(me, 5);
+	if (!music_start()) return "Both CIA-B timers are in use.";
+
+	for (;;) {
+		struct IntuiMessage *m;
+		int quit = 0;
+		while ((now = mod_ticks) == last)
+			if (Wait(tickmask | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) quit = 1;
+		while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
+			if ((m->Class == IDCMP_VANILLAKEY && m->Code == 27) ||
+			    (m->Class == IDCMP_MOUSEBUTTONS && !(m->Code & IECODE_UP_PREFIX))) quit = 1;
+			ReplyMsg((struct Message *)m);
+		}
+		if (quit || now >= DEMO_TICKS) break;
+		last = now;
+		b = b == 2 ? 0 : b + 1;                 /* the card cleared this one a frame ago */
+		scene_draw(now);
+		blit(sb[b]->sb_BitMap);
+		palette();
+		while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
+		rp.BitMap = sb[b == 2 ? 0 : b + 1]->sb_BitMap;
+		RectFill(&rp, 0, 0, W - 1, H - 1);
+		frames[now / PATTERN_TICKS]++; drawn++;
+	}
+	music_stop();
+	if (stats && drawn) {
+		LONG a[4];
+		for (i = from; i <= last / PATTERN_TICKS; i++) {
+			long t = (i + 1) * PATTERN_TICKS > last ? last + 1 - i * PATTERN_TICKS : PATTERN_TICKS;
+			a[0] = i; a[1] = frames[i] * 50L / t; a[2] = frames[i] * 500L / t % 10;
+			VPrintf((STRPTR)"pattern %2ld: %2ld.%ld frames a second\n", a);
+		}
+		a[0] = drawn; a[1] = last + 1 - from * PATTERN_TICKS;
+		VPrintf((STRPTR)"%ld frames in %ld ticks of 20 ms\n", a);
+	}
+	return 0;
+}
+
+static void cleanup(void)
+{
+	int i;
+	music_stop();                                   /* a no-op unless it runs */
+	if (scr && sb[0]) while (!ChangeScreenBuffer(scr, sb[0])) WaitTOF();
+	for (i = 2; i >= 0; i--) if (sb[i]) FreeScreenBuffer(scr, sb[i]);
+	if (win) CloseWindow(win);
+	if (scr) CloseScreen(scr);
+	if (chipmod) FreeMem(chipmod, module_end - module);
+	if (blank) FreeVec(blank);
+	if (cell) FreeVec(cell);
+	if (fbmem) FreeVec(fbmem);
+	if (P96Base) CloseLibrary(P96Base);
+}
+
+int go(void)
+{
+	struct Process *pr;
+	struct Message *wb = 0;
+	struct RDArgs *ra = 0;
+	LONG arg[3] = { 0, 0, 0 };
+	const char *err = 0;
+	int rc = 20;
+
+	SysBase = *(struct ExecBase *volatile *)4;
+	pr = (struct Process *)FindTask(NULL);
+	if (!pr->pr_CLI) { WaitPort(&pr->pr_MsgPort); wb = GetMsg(&pr->pr_MsgPort); }
+	DOSBase = (struct DosLibrary *)OpenLibrary((STRPTR)"dos.library", 39);
+	IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
+	GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
+	if (DOSBase && IntuitionBase && GfxBase) {
+		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
+		else {
+			BYTE pri = pr->pr_Task.tc_Node.ln_Pri;
+			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0);
+			cleanup();
+			SetTaskPri((struct Task *)pr, pri);
+			rc = err ? 10 : 0;
+			if (err && !wb) { PutStr((STRPTR)err); PutStr((STRPTR)"\n"); }
+			if (err && wb) {
+				struct EasyStruct es = { sizeof es, 0, (STRPTR)"Mesh", (STRPTR)err, (STRPTR)"OK" };
+				EasyRequestArgs(NULL, &es, NULL, NULL);
+			}
+		}
+		if (ra) FreeArgs(ra);
+	}
+	if (GfxBase) CloseLibrary((struct Library *)GfxBase);
+	if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+	if (DOSBase) CloseLibrary((struct Library *)DOSBase);
+	if (wb) { Forbid(); ReplyMsg(wb); }
+	return rc;
+}
+
+__attribute__((used, section(".text.unlikely"))) int _start(void) { return go(); }

@@ -1,0 +1,10 @@
+# made by make
+/build/
+/Mesh
+/Mesh.info
+/Mesh.zip
+# Python and editors
+__pycache__/
+*.swp
+*~
+.vscode/
