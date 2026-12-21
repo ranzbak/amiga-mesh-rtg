@@ -958,8 +958,8 @@ static void sketch(int what, float ox, float oy, float z, float c, float k, floa
 	}
 }
 typedef struct { u8 what, hue; float lon, lat, size; } FIG;
-/* size: a step in the drawing, in km on the globe and in pixels of a 480 high screen on a map */
-static void crowd(const FIG *a, int n, float lvl, int map)
+/* size: a step in the drawing, in km on the globe and in pixels of a 480 high screen on a map; there dx pixels put it beside its city */
+static void crowd(const FIG *a, int n, float lvl, int map, float dx)
 {
 	if (lvl <= 0) return;
 	pen = 1.4f;
@@ -972,7 +972,7 @@ static void crowd(const FIG *a, int n, float lvl, int map)
 		if (l < 1) continue;
 		q = proj(map ? wobble(p) : p);
 		if (q.z < .1f) continue;
-		z = a->size * (map ? H / 480.f : H / q.z);
+		z = a->size * (map ? H / 480.f : H / q.z); q.x += dx * H / 480.f;
 		if (w == KANGAROO) { c = -c; k = -k; }  /* down under */
 		if (w == CHRIST) {                      /* samba: a hop on every beat, a step to each side */
 			float h = fr(T * (125 / 60.f));
@@ -984,7 +984,7 @@ static void crowd(const FIG *a, int n, float lvl, int map)
 	}
 	pen = 1;
 }
-#define CROWD(a, lvl, map) crowd(a, sizeof a / sizeof *a, lvl, map)
+#define CROWD(a, lvl, map, dx) crowd(a, sizeof a / sizeof *a, lvl, map, dx)
 static void zoo(float lvl)
 {
 	static const FIG A[] = {
@@ -994,10 +994,10 @@ static void zoo(float lvl)
 		{ POND, BLUE, 2, 19, 26 }, { PALMS, GREEN, 2, 19, 30 }, { PYRAMIDS, YELLOW, 29, 25, 32 }, { KIWI, PINK, -166, -42, 30 },
 		{ BUN, AMBER, -98, 35, 27 }, { LETTUCE, GREEN, -98, 35, 27 }, { PATTY, RED, -98, 35, 27 },
 		{ SHIP, TEXT, -40, 14, 28 }, { BAOBAB, AMBER, 47, -22, 26 }, { LEAVES, GREEN, 47, -22, 26 }, { PEAKS, GREY, 90, 35, 24 },
-		{ SNOW, TEXT, 90, 35, 24 }, { SNOWMAN, TEXT, 98, 60, 28 }, { VOLCANO, GREY, -19, 63, 30 }, { LAVA, RED, -19, 63, 30 },
+		{ SNOW, TEXT, 90, 35, 24 }, { SNOWMAN, TEXT, 98, 60, 28 }, { VOLCANO, GREY, -18.5f, 64.4f, 21 }, { LAVA, RED, -18.5f, 64.4f, 21 },
 		{ MOAI, GREY, -109, -28, 30 }, { CHRIST, TEXT, -37, -10, 27 }, { CARROT, ORANGE, 98, 60, 28 },
 	};
-	CROWD(A, lvl, 0);
+	CROWD(A, lvl, 0, 0);
 }
 static void landmarks(void)
 {
@@ -1005,22 +1005,23 @@ static void landmarks(void)
 		{ EUROMAST, TEXT, 3.75f, 51.95f, 1.6f }, { DOM, YELLOW, 5.5f, 52.12f, 1.3f }, { RING, BLUE, 6.17f, 52.0f, 1.25f }, { HACK, TEXT, 6.17f, 52.0f, 1.25f },
 		{ MARTINI, ORANGE, 7.05f, 53.3f, 1.3f }, { DISH, TEXT, 6.5f, 52.72f, 1.2f }, { ECHO, AMBER, 6.5f, 52.72f, 1.2f }, { COW, TEXT, 5.65f, 52.76f, 1.15f },
 	}, EUROPE[] = {
-		{ EIFFEL, AMBER, -1.5f, 46.8f, 1.5f }, { BIGBEN, YELLOW, -3, 53.6f, 1.4f }, { VIKING, AMBER, 2, 64, 1.6f }, { SAIL, RED, 2, 64, 1.6f },
-		{ COLOSSEUM, TEXT, 16.5f, 39.2f, 1.3f }, { PISA, TEXT, 8.3f, 42.8f, 1.3f }, { GATE, YELLOW, 17.4f, 53.6f, 1.1f }, { TEMPLE, TEXT, 22, 40.8f, 1.3f },
+		{ VIKING, AMBER, 2, 64, 1.6f }, { SAIL, RED, 2, 64, 1.6f }, { PISA, TEXT, 10.4f, 43.7f, 1.2f },
+	}, WEST[] = { { BIGBEN, YELLOW, -.12f, 51.51f, 1.3f }, { TEMPLE, TEXT, 23.73f, 37.98f, 1.2f },
+	}, EAST[] = { { EIFFEL, AMBER, 2.35f, 48.86f, 1.25f }, { COLOSSEUM, TEXT, 12.5f, 41.9f, 1.2f }, { GATE, YELLOW, 13.4f, 52.52f, 1.1f },
 	};
-	float nl = ss(90, 170, alt) * (1 - ss(420, 650, alt));
-	CROWD(HOLLAND, nl, 1);
-	CROWD(EUROPE, ss(700, 1300, alt) * (1 - ss(4200, 6500, alt)), 1);
+	float nl = ss(90, 170, alt) * (1 - ss(420, 650, alt)), eu = ss(700, 1300, alt) * (1 - ss(4200, 6500, alt));
+	CROWD(HOLLAND, nl, 1, 0);
+	CROWD(EUROPE, eu, 1, 0); CROWD(WEST, eu, 1, -25); CROWD(EAST, eu, 1, 25);
 	if (nl > 0) { pen = 3; line3(wobble(surf(5.05f, 52.93f)), wobble(surf(5.37f, 53.07f)), TEXT, 13 * nl); pen = 1; }     /* the Afsluitdijk */
 }
 static void eruption(float lvl)                 /* Iceland: stones fly on every beat, over a glow */
 {
-	V p = surf(-19, 63);
+	V p = surf(-18.5f, 64.4f);
 	float l = 15 * lvl * vis(p), z, b = T * (125 / 60.f);
 	P2 q;
 	int i;
 	if (l < 1) return;
-	q = proj(p); z = 30 * H / q.z; q.y -= 13.5f * z;
+	q = proj(p); z = 21 * H / q.z; q.y -= 13.5f * z;
 	for (i = 0; i < 9; i++) {
 		int n = ftoi(b - .5f);
 		float t = b - n, h = hash(n * 9 + i), u = t + .12f, vx = (h - .5f) * 26, vy = 34 + 18 * hash(n * 9 + i + 40);

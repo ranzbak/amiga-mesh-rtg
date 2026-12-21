@@ -33,7 +33,8 @@ def size(r): return np.ptp(r, 0).max()
 
 land = load('ne_110m_land')
 nz = lambda r: r[:, 0].min() > 166 and -48 < r[:, 1].mean() < -34          # small, but it has a kiwi
-world = [rough(r, .8 if nz(r) else 2.6) for r in rings(land) if (size(r) > 9 or nz(r)) and r[:, 1].mean() > -62]
+ice = lambda r: -26 < r[:, 0].min() < -20 and 62 < r[:, 1].mean() < 67      # and this one a volcano
+world = [rough(r, .8 if nz(r) or ice(r) else 2.6) for r in rings(land) if (size(r) > 9 or nz(r)) and r[:, 1].mean() > -62]
 for r in rings(land):                           # Antarctica: only the coast, without the seam to the pole
     if r[:, 1].mean() < -62 and size(r) > 90:
         p = r[r[:, 1] > -84.9]; k = int(np.abs(np.diff(np.append(p[:, 0], p[0, 0]))).argmax())
