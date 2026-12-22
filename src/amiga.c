@@ -23,6 +23,7 @@
 #include "c2p.h"
 void soft_gfx_init(void), soft_scene_init(void), soft_scene_draw(long);   /* built without FPU */
 void f881_gfx_init(void), f881_scene_init(void), f881_scene_draw(long);   /* built for a 68881/68882 */
+extern unsigned long (*sc_clock)(void), sc_t[20];                         /* STATS: the soft copy's parts */
 
 #define custom ((volatile struct Custom *)0xdff000)
 #define ciaa   ((volatile struct CIA *)0xbfe001)
@@ -233,6 +234,18 @@ static ULONG eclock(void)
 	ph[4] = ReadEClock(&v);                 /* ticks a second */
 	return v.ev_lo;
 }
+static void parts(long frames)                  /* STATS without FPU: ms a frame in each part of the scene */
+{
+	static const char *const name[17] = { "sky", "space", "lights", "camera+place", "seaside+maps", "outlines+grid", "polder",
+		"mills+cities", "figures", "links", "pings", "nodes", "words", "palette", "plot", "bench total", "labels" };
+	LONG a[3];
+	int i;
+	if (!TimerBase || !frames) return;
+	for (i = 0; i < 17; i++) {
+		a[0] = (LONG)name[i]; a[1] = sc_t[i] / frames * 100 / (ph[4] / 100); a[2] = a[1] % 10; a[1] /= 10;
+		VPrintf((STRPTR)"  %-14s %3ld.%ld ms\n", a);
+	}
+}
 
 static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop, int bench)
 {
@@ -299,23 +312,27 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	if (i < 0) return "No signal.";
 	tickmask = 1UL << i;
 	SetTaskPri(me, 5);
+	if (stats && !OpenDevice((STRPTR)TIMERNAME, UNIT_ECLOCK, &treq.tr_node, 0)) TimerBase = treq.tr_node.io_Device;
+	if (TimerBase && !fpu) { sc_clock = eclock; eclock(); }
 	if (bench) {                            /* 12 fixed frames, the music stopped: the time in 20 ms ticks */
 		struct DateStamp d0, d1;
 		LONG r[2];
 		DateStamp(&d0);
+		t0 = eclock();
 		for (i = 0; i < 12; i++) {
 			long t = 300 + i * 790;
 			if (fpu == 1) scene_draw(t); else if (fpu) f881_scene_draw(t); else soft_scene_draw(t);
 			if (aga) planar(sb[0]->sb_BitMap, was[0]); else blit(sb[0]->sb_BitMap);
 			palette();
 		}
+		sc_t[15] = eclock() - t0;
 		DateStamp(&d1);
 		r[0] = ((d1.ds_Days - d0.ds_Days) * 1440 + d1.ds_Minute - d0.ds_Minute) * 3000 + d1.ds_Tick - d0.ds_Tick; r[1] = fpu;
 		VPrintf((STRPTR)"bench: 12 frames in %ld/50 s (fpu %ld)\n", r);
+		parts(12);
 		return 0;
 	}
 	if (!music_start()) return "Both CIA-B timers are in use.";
-	if (stats && !OpenDevice((STRPTR)TIMERNAME, UNIT_ECLOCK, &treq.tr_node, 0)) TimerBase = treq.tr_node.io_Device;
 
 	for (;;) {
 		struct IntuiMessage *m;
@@ -366,6 +383,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 			ULONG k = ph[4] / 1000 * drawn;
 			for (i = 0; i < 4; i++) a[i] = ph[i] / k;
 			VPrintf((STRPTR)"ms a frame: scene %ld, to the screen %ld, palette %ld, show and clear %ld\n", a);
+			parts(drawn);
 		}
 	}
 	return 0;

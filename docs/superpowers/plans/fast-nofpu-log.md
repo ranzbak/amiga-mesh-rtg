@@ -74,3 +74,47 @@ Emulators: `e4` = FS-UAE A1200, 68030 28 MHz cycle exact, uaegfx (RTG) or AGA; `
 | pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | fps | 2.0 | 1.9 | 1.8 | 1.1 | 0.9 | 1.3 | 1.0 | 1.1 | 0.7 | 0.7 | 0.7 | 0.6 | 0.7 | 1.3 | 1.3 | 1.1 | 0.7 | 0.7 | 0.9 | 0.9 | 0.6 | 0.7 | 0.7 | 0.7 | 0.9 |
+
+## Task 5: profile, integer builders, visible lists
+
+### Step 1: profile (after Task 4)
+
+xfloat operations a frame at the bench ticks (counter on `host_xf`): 73,349. Top 10 by operations:
+operator+ 17.3 %, linep 12.7 %, line2 9.0 %, projview 7.0 %, proj 4.2 %, seaside 4.0 %, links 3.1 %,
+place 3.0 %, sub 2.6 %, mul 2.5 % (then text 2.5, sn 2.3, ss 2.2, dot 2.1, sketch 2.0).
+
+The counter attributes an operation to the function that does it, not to the builder that asks for it,
+so the time per part of `scene_draw` was measured on the emulator: `Mesh BENCH STATS NOFPU AGA` (e4,
+E clock around each part, 12 bench frames; bench 564/50 s). ms a frame at 28 MHz:
+
+| part | ms | part | ms |
+|---|---|---|---|
+| links | 203.6 | figures | 40.0 |
+| seaside + maps (coast, river) | 126.5 | outlines + grid | 36.9 |
+| nodes (node, label) | 126.5 | polder | 35.7 |
+| plot (chunky, goes on AGA in Task 6) | 72.8 | pings | 29.7 |
+| mills + cities | 63.9 | space | 17.6 |
+| camera + place | 40.2 | sky 11.9, words 8.4, palette 6.3, lights 2.6 | |
+
+Total 941.5 ms a frame (bench total by the same clock). An xfloat operation costs far more than the
+counter's estimate (about 13 us a frame-average operation against 5.7 assumed): the builders, not the
+bulk tables, are where the time goes. The 15 fps goal at 50 MHz is 119 ms a frame at 28 MHz.
+
+### Step 4 (done before steps 2-3: the profile puts the builders first): integer builders
+
+Each followed by the soft-against-float frames (`--noaa`, 99 frames: median 0.00 %, worst 1.38 % every
+time) and `Mesh BENCH STATS NOFPU AGA` on e4 (ms a frame at 28 MHz, 12 bench frames):
+
+| change | bench (1/50 s) | total ms | part that moved |
+|---|---|---|---|
+| Task 4 | 564 | 941.5 | |
+| `proj(V)` through `proji`, `linep` through `linepi` when both ends are on a 16.16 screen | 531 | 885.3 | all a little |
+| `links`: arcs, `vis`, packets in integers (`arci`, `visi`, `leni`) | 459 | 766.3 | links 204 -> 71 |
+| `node`: the pose in view space, `npt` in integers | 456 | 760.8 | nodes 127 -> 103 |
+| `text`: strokes in 16.16 | 452 | 754.2 | nodes 103 -> 80, labels 15.5 |
+| (`-Os` for the soft copy: 953 ms; `-O2`: 764 ms; kept `-Ofast`) | | | |
+| `seaside` (waves through `sini`, dunes and grass cached), `polder`, `mill`, `box` (local origin `lo()`) | 374 | 624.8 | seaside 116 -> 41, polder 32 -> 11, mills+cities 56 -> 26 |
+| `node` on `P2i` throughout, `sketch` in 16.16, `ring`/`wave`, `sky` | 337 | 563.1 | nodes 80 -> 57, figures 39 -> 24, pings 27 -> 10, sky 12 -> 4 |
+
+Found on the way: the wave phase in 16.16 overflowed past T = 100 (frames 89-98 at 6-13 %); phases are
+now taken modulo one turn first (`phase16`).

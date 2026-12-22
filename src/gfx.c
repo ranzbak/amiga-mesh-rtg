@@ -131,7 +131,6 @@ V toview(V d)
 	o.z = xfloat::mk(dot30(x, y, z, cax[2]), e + 2);
 	return o;
 }
-P2 proj(V p) { return projview(toview(sub(p, camE))); }
 
 void frame_pre(void)
 {
@@ -139,12 +138,33 @@ void frame_pre(void)
 	fogf16 = km16(fogfar);
 	for (i = 0; i < 32; i++) shear16[i] = fixs(shear[i], 16);
 }
+void viewi(Vi p, int *o)
+{
+	int dx = p.x - eyei[0], dy = p.y - eyei[1], dz = p.z - eyei[2];
+	o[0] = dotv(dx, dy, dz, cax[0]); o[1] = dotv(dx, dy, dz, cax[1]); o[2] = dotv(dx, dy, dz, cax[2]);
+}
+void viewdi(V d, int *o)
+{
+	int dx = km16(d.x), dy = km16(d.y), dz = km16(d.z);
+	o[0] = dotv(dx, dy, dz, cax[0]); o[1] = dotv(dx, dy, dz, cax[1]); o[2] = dotv(dx, dy, dz, cax[2]);
+}
+static int lov[3];                              /* lo(): the local origin in view space */
+void lo_set(V at) { viewi(tovi(at), lov); }
+P2i lo(int dx, int dy, int dz)
+{
+	int v[3] = { lov[0] + dotv(dx, dy, dz, cax[0]), lov[1] + dotv(dx, dy, dz, cax[1]), lov[2] + dotv(dx, dy, dz, cax[2]) };
+	return projvi(v);
+}
 P2i proji(Vi p)
 {
-	P2i o;
-	int dx = p.x - eyei[0], dy = p.y - eyei[1], dz = p.z - eyei[2];
+	int v[3];
 	STAT(st_verts++);
-	o.x = dotv(dx, dy, dz, cax[0]); o.y = dotv(dx, dy, dz, cax[1]); o.z = dotv(dx, dy, dz, cax[2]); o.far = 0;
+	viewi(p, v);
+	return projvi(v);
+}
+P2i projvi(const int *v)
+{
+	P2i o = { v[0], v[1], v[2], 0 };
 	if (o.z > NEARI) {
 		int ax = o.x < 0 ? -o.x : o.x, ay = o.y < 0 ? -o.y : o.y;
 		if ((ax >> sfar) >= o.z || (ay >> sfar) >= o.z) o.far = 1;
@@ -156,11 +176,17 @@ P2i proji(Vi p)
 	}                                       /* else x, y stay in view space, for the clip */
 	return o;
 }
-static P2 top2(P2i p)                           /* for the xfloat path: behind, or far off */
+P2 top2(P2i p)                           /* for the xfloat path: behind, or far off */
 {
 	P2 o;
 	if (p.z > NEARI && !p.far) { o.x = xfloat::mk(p.x, -16); o.y = xfloat::mk(p.y, -16); o.z = xfloat::mk(p.z, 0) / PRE_M; return o; }
 	return projview(v3(xfloat::mk(p.x, 0) / PRE_M, xfloat::mk(p.y, 0) / PRE_M, xfloat::mk(p.z, 0) / PRE_M));
+}
+static inline int onvi(real v) { return !v.m || v.e <= -14; }   /* |v| < 2^16 km: fits 1/16 m */
+P2 proj(V p)
+{
+	if (onvi(p.x) && onvi(p.y) && onvi(p.z)) return top2(proji(tovi(p)));
+	return projview(toview(sub(p, camE)));
 }
 void linepi(P2i a, P2i b, int hue, int lvl8)
 {
@@ -491,8 +517,18 @@ void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
 #endif
 #endif
 
+#ifdef SOFT
+static inline int on16(real v) { return !v.m || v.e <= -16; }   /* |v| < 2^14: fits 16.16 */
+#endif
 void linep(P2 a, P2 b, int hue, real lvl)
 {
+#ifdef SOFT                                     /* both ends in front and on a 16.16 screen: the integer path */
+	if (a.z > NEAR && b.z > NEAR && on16(a.x) && on16(a.y) && on16(b.x) && on16(b.y) && on16(a.z) && on16(b.z)) {
+		P2i p = { fixs(a.x, 16), fixs(a.y, 16), km16(a.z), 0 }, q = { fixs(b.x, 16), fixs(b.y, 16), km16(b.z), 0 };
+		linepi(p, q, hue, fixs(lvl, 8));
+		return;
+	}
+#endif
 	real z = (a.z + b.z) * .5f;
 	if (a.z <= NEAR && b.z <= NEAR) return;
 	if (a.z <= NEAR || b.z <= NEAR) {       /* one end is behind: cut at the near plane */
@@ -588,6 +624,22 @@ real textw(const char *s, real size)
 real text(real x, real y, real size, const char *s, int n, int hue, real lvl)
 {
 	real k = size / 6;
+#ifdef SOFT                                     /* on a 16.16 screen: in integers */
+	int far = 0, x16 = fix16(x, &far), y16 = fix16(y, &far), k16 = fixs(k, 16), a16 = fixs(size * .92f, 16), l = ftoi(lvl);
+	if (!far && l >= 1 && !(k16 >> 22)) {
+		int pen16 = fixs(pen, 16);
+		for (; *s && n > 0; s++, n--) {
+			const char *p = glyph(*s);
+			int narrow = *s == 'I' || *s == '.' || *s == '!' || *s == '\'';
+			int ox = x16 - (narrow ? k16 : 0);
+			for (; p && *p; p += p[2] == ' ' ? 3 : 2)
+				if (p[2] && p[2] != ' ')
+					line2i(ox + (p[0] - '0') * k16, y16 - (p[1] - '0') * k16, ox + (p[2] - '0') * k16, y16 - (p[3] - '0') * k16, hue, l > 15 ? 15 : l, pen16);
+			x16 += narrow ? a16 - (a16 >> 2) : a16;
+		}
+		return xfloat::mk(x16, -16);
+	}
+#endif
 	for (; *s && n > 0; s++, n--) {
 		const char *p = glyph(*s);
 		int narrow = *s == 'I' || *s == '.' || *s == '!' || *s == '\'';

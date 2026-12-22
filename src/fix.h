@@ -37,6 +37,13 @@ static inline int dotv(int x, int y, int z, const int *c)     /* c in 2.30: the 
 #endif
 }
 static inline int mul14(int a, int s) { return mulhi(a, s << 16) << 2; }   /* a * s >> 14, |s| <= 2^14 */
+static inline int fx16(real v, int *far)        /* a screen coordinate to 16.16; far: |v| >= 8192 */
+{
+	if (!v.m) return 0;
+	if (v.e > -17) { *far = 1; return 0; }
+	v.e += 16;
+	return ftoi(v);
+}
 static inline int km16(real v) { return fixs(v * 1000, 4); }   /* km to 1/16 m */
 static inline Vi tovi(V p) { Vi o = { km16(p.x), km16(p.y), km16(p.z) }; return o; }
 static inline Vi vi(const int *p) { Vi o = { p[0], p[1], p[2] }; return o; }
@@ -46,6 +53,12 @@ extern int focal16;                             /* H * zoom in 16.16, from camer
 extern short sini[1024];                        /* sn() in 2.14, for the integer pieces */
 void frame_pre(void);                           /* after the camera, fogfar and shear[] are set */
 P2i  proji(Vi p);
+P2i  projvi(const int *v);                     /* from view space (1/16 m) */
+void viewi(Vi p, int *o);                       /* a point to view space */
+void viewdi(V d, int *o);                       /* a direction in km to view space, 1/16 m */
+void lo_set(V at);                              /* a local origin for lo() */
+P2i  lo(int dx, int dy, int dz);                /* the origin + an offset in 1/16 m, projected */
+P2   top2(P2i p);                               /* to the xfloat P2 of proj() */
 void linepi(P2i a, P2i b, int hue, int lvl8);   /* lvl8: level x 256; near cut, fog and penw as linep() */
 void line2i(int x0, int y0, int x1, int y1, int hue, int l, int pen16);   /* 16.16 ends, level 1..15, pen 16.16 */
 #ifdef HOST
