@@ -40,7 +40,19 @@ static real sad, glad, calm, alone;                   /* the hero at its lowest;
 static real sat, wob;                          /* colour left in the world, its wobble */
 
 static real cl(real x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+#ifdef SOFT                                     /* the smooth step in 2.30: one divide, two mulhi */
+static real ss(real a, real b, real x)
+{
+	int u;
+	x = (x - a) / (b - a);
+	if (x.m <= 0) return 0;
+	if (!(x < 1)) return 1;
+	u = fixs(x, 30);
+	return xfloat::mk(mulhi(mulhi(u, u) << 2, (3 << 28) - (u >> 1)) << 4, -30);
+}
+#else
 static real ss(real a, real b, real x) { x = cl((x - a) / (b - a)); return x * x * (3 - 2 * x); }
+#endif
 static real win(real a, real b, real f, real x) { return ss(a, a + f, x) * (1 - ss(b - f, b, x)); }
 static real fr(real x) { x -= ftoi(x - .5f); return x < 0 ? x + 1 : x >= 1 ? x - 1 : x; }
 static real hash(int n) { unsigned i = n * 7919u + 13; i ^= i >> 5; i = i * 6151 + 77; return (real)((i >> 6) & 1023) * (1 / 1024.f); }
@@ -58,7 +70,11 @@ static real env(int ins, real ticks)
 #define LAT(l) (((l) - 52.08f) * 111.3f)
 #define RE 6371.f
 static const V GC = { 0, -RE, 0 };              /* the centre of the Earth */
+#ifdef SOFT
+static real sindt(real d)                     /* the series: for sinq[] only */
+#else
 static real sind(real d)                      /* degrees; the table behind sn() is too coarse for maps */
+#endif
 {
 	real x, q;
 	d -= 360 * ftoi(d * (1 / 360.f));
@@ -66,6 +82,20 @@ static real sind(real d)                      /* degrees; the table behind sn() 
 	x = d * .017453293f; q = x * x;
 	return x * (1 - q / 6 * (1 - q / 20 * (1 - q / 42 * (1 - q / 72 * (1 - q / 110)))));
 }
+#ifdef SOFT
+/* sind() from a quarter wave in 2.30, 1024 steps, linear between: about 2 m on the Earth's radius */
+static int sinq[1026];
+static real sind(real d)
+{
+	int a = fixs(d, 16) % (360 << 16), p, i, s, neg;        /* degrees in 16.16: |d| < 32768 */
+	if (a > 180 << 16) a -= 360 << 16; else if (a < -(180 << 16)) a += 360 << 16;
+	if (a > 90 << 16) a = (180 << 16) - a; else if (a < -(90 << 16)) a = -(180 << 16) - a;
+	neg = a < 0; if (neg) a = -a;
+	p = muldiv(a, 1024, 90); i = p >> 16;
+	s = sinq[i] + mul16(sinq[i + 1] - sinq[i], p & 0xffff);
+	return xfloat::mk(neg ? -s : s, -30);
+}
+#endif
 /* a direction from the centre of the Earth; sines and cosines of the longitude from The Hague, and of the latitude */
 static V turn(real so, real co, real s, real c)
 {
@@ -1975,6 +2005,9 @@ void scene_init(void)
 	V u;
 	int i, j, k;
 
+#ifdef SOFT
+	for (i = 0; i <= 1025; i++) sinq[i] = fixs(sindt((real)i * (90 / 1024.f)), 30);
+#endif
 	H0 = v3(LON(4.21f), 0, LAT(52.065f));
 #ifdef SOFT
 	H0i[0] = km16(H0.x); H0i[1] = km16(H0.y); H0i[2] = km16(H0.z);

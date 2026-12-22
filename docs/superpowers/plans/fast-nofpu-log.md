@@ -349,3 +349,34 @@ Tests (this task, once): `tools/test.sh` all ok (tables, integer projection, xfl
 sizes, soft against float median 0.00 % worst 1.38 %, layers, c2p); `tools/baseline.sh check` ok.
 Emulator `BENCH SHOW` screenshots of the kept code against the PC model: 0.07 %, 1.63 %, 1.27 %,
 0.46 % (the first four ticks; as Task 6).
+
+## Fixed point (Paul 12-23: replace xfloat, lose a little precision, save cycles)
+
+### A steadier bench: `-DBENCHWAIT`
+
+`BENCH STATS NOFPU AGA` varies by 2 % because the blitter of the last list is fed by QBlit
+interrupts while the next scene runs: they land in "camera+place" (97.6 to 112.4 ms in four runs of
+the same code). A build with `-DBENCHWAIT` waits for each bench list before the next scene
+(`amiga.c`, the bench loop only), so no part holds feed time. Then camera+place is 38.1 ms in both
+runs and every part repeats within 0.2 ms. The measure for a change from here on is the sum of the
+parts (the scene's CPU time a bench frame, 28 MHz), two runs each; the plain bench total is logged
+beside it.
+
+| build | parts sum, run 1 / 2 | plain bench total, run 1 / 2 |
+|---|---|---|
+| 4a56250 (Task 7) | 333.2 / 333.0 ms | 450.5 / 442.7 ms (BLITSYNC build), 434.9 / 442.6 ms |
+
+### 1. `sind()` from a quarter-wave table, `ss()` in 2.30
+
+`sind()` (the figures and the maps; Taylor series in xfloat) now reads a 1026-entry quarter wave in
+2.30, built at start from the old series, linear between entries: about 2 m on the Earth's radius.
+`ss()` keeps its one divide, the smooth step is two `mulhi` in 2.30.
+
+| | parts sum | figures | nodes | words |
+|---|---|---|---|---|
+| before | 333.1 ms | 23.6 | 54.9 | 6.8 |
+| after | 327.0 ms | 20.4 | 54.0 | 6.5 |
+
+-6.1 ms (1.8 % of the scene). Precision: soft against float frames median 0.00 %, worst 1.38 %
+(frame 49), as before. Kept (the coordinator: what was converted and measured a gain stays; the
+figures' `sind()` goes with proposal 5 of `docs/maths-nofpu.md`).

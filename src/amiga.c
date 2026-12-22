@@ -361,7 +361,12 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 			long t = 300 + i * 790;
 			if (show) while (mt <= t) { mod_tick(); mt++; }    /* SHOW: the music as the PC has it at that tick */
 			if (fpu == 1) scene_draw(t); else if (fpu) f881_scene_draw(t); else soft_scene_draw(t);
-			if (bl) { b = b == 2 ? 0 : b + 1; blitter(b); }
+			if (bl) {
+				b = b == 2 ? 0 : b + 1; blitter(b);
+#ifdef BENCHWAIT
+				bq_wait();      /* the list drawn before the next scene: no blitter interrupts in its parts */
+#endif
+			}
 			else if (aga) planar(sb[0]->sb_BitMap, was[0]); else blit(sb[0]->sb_BitMap);
 			palette();
 			if (show) {                     /* each frame 4 s on the screen, for screenshots */
