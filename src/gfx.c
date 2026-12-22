@@ -1,9 +1,11 @@
 #include "gfx.h"
 #define NEAR 0.08f
 
+#if !defined(SOFT) || defined(HOST)     /* the copy without FPU shares these */
 int W, H;
 u8 *fb, *cell;
-float fogfar = 20, shear[32], pen = 1, penw;
+#endif
+real fogfar = 20, shear[32], pen = 1, penw;
 V camR, camU, camF, camE;
 #ifdef HOST
 long st_steps, st_lines, st_verts;
@@ -12,19 +14,34 @@ long st_steps, st_lines, st_verts;
 #define STAT(x)
 #endif
 
-static float sintab[1025], focal;
+static real sintab[1025], focal;
+#ifdef __cplusplus
+unsigned xf_sqrt0[768];
+void xf_init(void)
+{
+	for (int i = 0; i < 768; i++) {
+		unsigned u = (unsigned)(2 * i + 513) << 20, r = 0, b = 1u << 30;   /* the middle of its range */
+		for (; b; b >>= 2)                      /* the integer root, bit by bit */
+			if (u >= r + b) { u -= r + b; r = (r >> 1) + b; } else r >>= 1;
+		xf_sqrt0[i] = r << 15;
+	}
+}
+#endif
 static long rowoff[1024];
 static u8 share[16][16];                /* [level][fraction]: what the second pixel gets */
 
-float sn(float a) { return sintab[ftoi(a * (1024 / 6.2831853f)) & 1023]; }
-float cs(float a) { return sintab[(ftoi(a * (1024 / 6.2831853f)) + 256) & 1023]; }
+real sn(real a) { return sintab[ftoi(a * (1024 / 6.2831853f)) & 1023]; }
+real cs(real a) { return sintab[(ftoi(a * (1024 / 6.2831853f)) + 256) & 1023]; }
 
 void gfx_init(void)
 {
 	int i;
+#ifdef __cplusplus
+	xf_init();
+#endif
 	for (i = 0; i <= 256; i++) {            /* a quarter by its series, then mirrored */
-		float x = i * (1.5707963f / 256), q = x * x;
-		float s = x * (1 - q / 6 * (1 - q / 20 * (1 - q / 42 * (1 - q / 72))));
+		real x = (real)i * (1.5707963f / 256), q = x * x;
+		real s = x * (1 - q / 6 * (1 - q / 20 * (1 - q / 42 * (1 - q / 72))));
 		sintab[i] = sintab[512 - i] = s;
 		sintab[512 + i] = sintab[1024 - i] = -s;
 	}
@@ -32,10 +49,10 @@ void gfx_init(void)
 	for (i = 0; i < 256; i++) share[i >> 4][i & 15] = (i >> 4) * (i & 15) >> 4;
 }
 
-void camera(V eye, V at, V up, float roll, float zoom)
+void camera(V eye, V at, V up, real roll, real zoom)
 {
 	V r, u;
-	float c = cs(roll), s = sn(roll);
+	real c = cs(roll), s = sn(roll);
 	camE = eye;
 	camF = unit(sub(at, eye));
 	r = unit(cross(up, camF));
@@ -53,9 +70,9 @@ P2 proj(V p)
 	o.z = dot(d, camF);
 	o.x = dot(d, camR); o.y = dot(d, camU);
 	if (o.z > NEAR) {
-		float k = focal / o.z;
-		o.x = W * .5f + o.x * k;
-		o.y = H * .5f - o.y * k;
+		real k = focal / o.z;
+		o.x = (real)W * .5f + o.x * k;
+		o.y = (real)H * .5f - o.y * k;
 		if (o.y > 0 && o.y < H) o.x += shear[ftoi(o.y) * 32 / H & 31];
 	}                                       /* else x, y stay in view space, for the clip */
 	return o;
@@ -66,9 +83,9 @@ P2 proj(V p)
 #define PIX(o, l) do { int l_ = l; u8 *p_ = fb_ + (o); if ((*p_ & 15) < l_) *p_ = base | l_; } while (0)
 
 /* The same for a pen wider than a pixel: a run across the line. */
-static void thick(float x0, float y0, float x1, float y1, int base, int l, float w)
+static void thick(real x0, real y0, real x1, real y1, int base, int l, real w)
 {
-	float dx = x1 - x0, dy = y1 - y0, ax = __builtin_fabsf(dx), ay = __builtin_fabsf(dy), k, t;
+	real dx = x1 - x0, dy = y1 - y0, ax = fabsr(dx), ay = fabsr(dy), k, t;
 	int flat = ax >= ay, n, f, g, wl;
 	long o, along = flat ? 1 : W, over = flat ? W : 1;
 	const u8 *sh = share[l];
@@ -82,7 +99,7 @@ static void thick(float x0, float y0, float x1, float y1, int base, int l, float
 	k = dx > .01f ? dy / dx : 0;
 	f = ftoi((y0 + k * (n - x0)) * 65536); g = ftoi(k * 65536);
 	n = ftoi(x1) - n;
-	STAT(st_steps += (n + 1) * w);
+	STAT(st_steps += (int)((n + 1) * w));
 	do {
 		int c = l - sh[f >> 12 & 15], r = wl - c;
 		long q = o + (flat ? rowoff[f >> 16] : f >> 16);
@@ -95,13 +112,13 @@ static void thick(float x0, float y0, float x1, float y1, int base, int l, float
 	} while (--n >= 0);
 }
 
-void line2(float x0, float y0, float x1, float y1, int hue, float lvl)
+void line2(real x0, real y0, real x1, real y1, int hue, real lvl)
 {
-	float w = pen > 1.2f ? pen * H * (1 / 480.f) : 1, m = w > 1 ? 2 + w : 1;
+	real w = pen > 1.2f ? pen * H * (1 / 480.f) : 1, m = w > 1 ? 2 + w : 1;
 	/* a wide pen sticks out across the line, not along it */
-	const int flat = __builtin_fabsf(x1 - x0) >= __builtin_fabsf(y1 - y0);
-	const float nx = flat ? 1 : m, ny = flat ? m : 1, mx = W - 1 - nx, my = H - 1 - ny;
-	float dx, dy, k, t;
+	const int flat = fabsr(x1 - x0) >= fabsr(y1 - y0);
+	const real nx = flat ? 1 : m, ny = flat ? m : 1, mx = W - 1 - nx, my = H - 1 - ny;
+	real dx, dy, k, t;
 	int base = hue << 4, l = ftoi(lvl), n, f, g;
 	const u8 *sh;
 	u8 *const fb_ = fb, *const cell_ = cell;
@@ -121,7 +138,7 @@ void line2(float x0, float y0, float x1, float y1, int hue, float lvl)
 	dx = x1 - x0; dy = y1 - y0;
 	STAT(st_lines++);
 	if (w > 1) { thick(x0, y0, x1, y1, base, l, w); return; }
-	if (__builtin_fabsf(dx) >= __builtin_fabsf(dy)) {
+	if (fabsr(dx) >= fabsr(dy)) {
 		int x, wc = W >> 4;
 		if (dx < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
 		x = ftoi(x0); n = ftoi(x1) - x;
@@ -155,95 +172,100 @@ void line2(float x0, float y0, float x1, float y1, int hue, float lvl)
 	}
 }
 
-void linep(P2 a, P2 b, int hue, float lvl)
+void linep(P2 a, P2 b, int hue, real lvl)
 {
-	float z = (a.z + b.z) * .5f;
+	real z = (a.z + b.z) * .5f;
 	if (a.z <= NEAR && b.z <= NEAR) return;
 	if (a.z <= NEAR || b.z <= NEAR) {       /* one end is behind: cut at the near plane */
 		P2 *n = a.z <= NEAR ? &a : &b, *f = a.z <= NEAR ? &b : &a;
-		float k = f->z / focal, vx = (f->x - W * .5f) * k, vy = (H * .5f - f->y) * k;
-		float t = (NEAR * 1.01f - n->z) / (f->z - n->z), q = focal / (NEAR * 1.01f);
-		n->x = W * .5f + (n->x + (vx - n->x) * t) * q;
-		n->y = H * .5f - (n->y + (vy - n->y) * t) * q;
+		real k = f->z / focal, vx = (f->x - (real)W * .5f) * k, vy = ((real)H * .5f - f->y) * k;
+		real t = (NEAR * 1.01f - n->z) / (f->z - n->z), q = focal / (NEAR * 1.01f);
+		n->x = (real)W * .5f + (n->x + (vx - n->x) * t) * q;
+		n->y = (real)H * .5f - (n->y + (vy - n->y) * t) * q;
 	}
 	if (z >= fogfar) return;
 	lvl *= 1 - z * z / (fogfar * fogfar);
 	if (lvl > .5f) {
-		float keep = pen, w = penw * 480 / z;   /* near lines are thick */
+		real keep = pen, w = penw * 480 / z;   /* near lines are thick */
 		if (w > pen) pen = w > 4 ? 4 : w;
 		line2(a.x, a.y, b.x, b.y, hue, lvl);
 		pen = keep;
 	}
 }
 
-void line3(V a, V b, int hue, float lvl) { linep(proj(a), proj(b), hue, lvl); }
+void line3(V a, V b, int hue, real lvl) { linep(proj(a), proj(b), hue, lvl); }
 
 /* The font: pen strokes on a 4 x 6 grid, "xy" pairs, a space lifts the pen;
    y 0 is the base line. */
-static const char *const font[] = {
-	['d'] = "46401001021343", ['e'] = "024243341403011040",      /* deFEEST */
-	['A'] = "0004264440 0242",
-	['B'] = "00063645443303 3342413000",
-	['C'] = "4536160501103041",
-	['D'] = "00062644422000",
-	['E'] = "46060040 0333",
-	['F'] = "000646 0333",
-	['G'] = "45361605011030414323",
-	['H'] = "0006 4046 0343",
-	['I'] = "2026",
-	['J'] = "4641301001",
-	['K'] = "0006 460340",
-	['L'] = "060040",
-	['M'] = "0006234640",
-	['N'] = "00064046",
-	['O'] = "103041453616050110",
-	['P'] = "00063645443303",
-	['Q'] = "103041453616050110 2240",
-	['R'] = "00063645443303 2340",
-	['S'] = "453616050413334241301001",
-	['T'] = "0646 2620",
-	['U'] = "060110304146",
-	['V'] = "062046",
-	['W'] = "0610233046",
-	['X'] = "0046 0640",
-	['Y'] = "062346 2320",
-	['Z'] = "06460040",
-	['0'] = "103041453616050110",
-	['1'] = "152620 1030",
-	['2'] = "0516364544010040",
-	['3'] = "0516364544334241301001",
-	['4'] = "30360242",
-	['5'] = "460603334241301001",
-	['6'] = "453616050110304142330302",
-	['7'] = "064610",
-	['8'] = "133342413010010213040516364544 4433",
-	['9'] = "011030414536160504133344",
-	['.'] = "2021",
-	[','] = "2110",
-	['!'] = "2622 2120",
-	['?'] = "05163645442322 2120",
-	['-'] = "1333",
-	['+'] = "1333 2224",
-	[':'] = "2122 2425",
-	['/'] = "0046",
-	['\''] = "2624",
-	['&'] = "40050616250110304142",
-};
-
-float textw(const char *s, float size)
+static const char *glyph(int c)
 {
-	float w = 0;
+	switch (c) {
+	case 'd': return "46401001021343";
+	case 'e': return "024243341403011040";
+	case 'A': return "0004264440 0242";
+	case 'B': return "00063645443303 3342413000";
+	case 'C': return "4536160501103041";
+	case 'D': return "00062644422000";
+	case 'E': return "46060040 0333";
+	case 'F': return "000646 0333";
+	case 'G': return "45361605011030414323";
+	case 'H': return "0006 4046 0343";
+	case 'I': return "2026";
+	case 'J': return "4641301001";
+	case 'K': return "0006 460340";
+	case 'L': return "060040";
+	case 'M': return "0006234640";
+	case 'N': return "00064046";
+	case 'O': return "103041453616050110";
+	case 'P': return "00063645443303";
+	case 'Q': return "103041453616050110 2240";
+	case 'R': return "00063645443303 2340";
+	case 'S': return "453616050413334241301001";
+	case 'T': return "0646 2620";
+	case 'U': return "060110304146";
+	case 'V': return "062046";
+	case 'W': return "0610233046";
+	case 'X': return "0046 0640";
+	case 'Y': return "062346 2320";
+	case 'Z': return "06460040";
+	case '0': return "103041453616050110";
+	case '1': return "152620 1030";
+	case '2': return "0516364544010040";
+	case '3': return "0516364544334241301001";
+	case '4': return "30360242";
+	case '5': return "460603334241301001";
+	case '6': return "453616050110304142330302";
+	case '7': return "064610";
+	case '8': return "133342413010010213040516364544 4433";
+	case '9': return "011030414536160504133344";
+	case '.': return "2021";
+	case ',': return "2110";
+	case '!': return "2622 2120";
+	case '?': return "05163645442322 2120";
+	case '-': return "1333";
+	case '+': return "1333 2224";
+	case ':': return "2122 2425";
+	case '/': return "0046";
+	case '\'': return "2624";
+	case '&': return "40050616250110304142";
+	default: return 0;
+	}
+}
+
+real textw(const char *s, real size)
+{
+	real w = 0;
 	for (; *s; s++) w += *s == 'I' || *s == '.' || *s == '!' || *s == '\'' ? .75f : 1;
 	return w * size * .92f;
 }
 
-float text(float x, float y, float size, const char *s, int n, int hue, float lvl)
+real text(real x, real y, real size, const char *s, int n, int hue, real lvl)
 {
-	float k = size / 6;
+	real k = size / 6;
 	for (; *s && n > 0; s++, n--) {
-		const char *p = (unsigned char)*s < sizeof font / sizeof *font ? font[(int)*s] : 0;
+		const char *p = glyph(*s);
 		int narrow = *s == 'I' || *s == '.' || *s == '!' || *s == '\'';
-		float ox = x - (narrow ? k : 0);
+		real ox = x - (narrow ? k : 0);
 		for (; p && *p; p += p[2] == ' ' ? 3 : 2)
 			if (p[2] && p[2] != ' ')
 				line2(ox + (p[0] - '0') * k, y - (p[1] - '0') * k,

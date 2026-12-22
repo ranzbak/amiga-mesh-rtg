@@ -1,0 +1,43 @@
+# Every push and pull request: build Mesh and Mesh.zip (the README badge shows the result on main).
+# A tag v* (git tag v1.1 && git push origin v1.1) also publishes Mesh.zip as a GitHub release.
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/amiga-debug
+          key: amiga-debug-1.7.7-linux
+      - name: Toolchain (GCC for the Amiga from Bartman's VS Code extension, the one the Makefile expects)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSL --compressed --retry 3 -o "$RUNNER_TEMP/amiga-debug.vsix" \
+            https://marketplace.visualstudio.com/_apis/public/gallery/publishers/bartmanabyss/vsextensions/amiga-debug/1.7.7/vspackage
+          unzip -q "$RUNNER_TEMP/amiga-debug.vsix" 'extension/bin/linux/*' -d ~/amiga-debug
+          chmod -R +x ~/amiga-debug/extension/bin/linux   # a zip may not keep the x bits
+      - name: Python for the icons
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+      - name: Build
+        run: |
+          touch src/logos.h src/map.h music/mesh.mod   # committed, generated: never rebuilt here
+          make TOOLS="$HOME/amiga-debug/extension/bin/linux" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mesh
+          path: Mesh.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Mesh.zip --title "Mesh $GITHUB_REF_NAME" --generate-notes

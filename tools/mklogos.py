@@ -72,9 +72,10 @@ L['POOBRAIN'] = pen(                            # their brain: the outline and t
 w = png('wiseguy.png')[33:84, 36:348]; i = png('industries.png')[158:198, 58:338]
 L['WGI'] = strokes(is_(w, (122,191,199), (124,112,218)), 1.2, 6) + moved(strokes(i[..., :3].sum(-1) > 60, 1.2, 6), 16, 54)
 d = png('desire.png')[63:174, 44:340]; L['DESIRE'] = strokes(d[..., :3].sum(-1) > 60, 1.1, 5)
-n = png('limpninja.png')[112:162, 70:312]
-m = ndimage.binary_closing(np.pad(is_(n, (255,255,255)), 3), np.ones((2, 2)))[3:-3, 3:-3]
-L['LIMPNINJA'] = outline(m, 1.0, 7)
+n = png('limpninja.png'); k = 6                 # white stripes, the name under them in magenta
+m = Image.fromarray((n[132:, :, 0]-n[132:, :, 1]).clip(0, 255).astype(np.uint8)); m = np.array(m.resize((m.width*k, m.height*k), Image.BICUBIC))
+name = moved(strokes(m > 110, 1.6, 7), 0, 132, 1/k)
+L['LIMPNINJA'] = outline(n[:131, :, 1] > 128, 1.0, 5) + name
 b = svg('badge.svg', 900); L['BADGETEAM'] = outline(b[..., 3] > 128, 2.2, 14)
 s = svg('slay.svg', 900); L['SLAY'] = outline(s[..., 3] > 128, 1.6, 10)
 M = [(5,32),(14,7),(24,24),(34,7),(43,32)]      # MeshCore Nederland: five nodes, an M
@@ -83,14 +84,16 @@ def link(p, q):
 L['MESHCORENL'] = sum((link(M[p], M[q]) for p, q in ((0,1),(1,2),(2,3),(3,4),(0,2),(2,4),(1,3))), []) + sum((circle(*p, 3.3) for p in M), [])
 
 H = ['/* made by tools/mklogos.py: strokes as a point count, then x, y; 0 ends.',
-     '   1000 = half the width of the logo; the middle is 0, 0; y goes down. */',
+     '   1000 = half the width of the logo; the middle is 0, 0; y goes down.',
+     '   A count below 0: this stroke is magenta. */',
      'enum { ' + ', '.join('L_'+k for k in L) + ' };']
 names, pic = [], Image.new('RGB', (1280, 1120)); dr = ImageDraw.Draw(pic)
 for q, (k, ls) in enumerate(L.items()):
+    pink = len(ls)-len(name) if k == 'LIMPNINJA' else len(ls)
     p = np.vstack(ls); lo, hi = p.min(0), p.max(0); mid, r = (lo+hi)/2, (hi[0]-lo[0])/2
     ls = [np.round((l-mid)/r*1000).astype(int) for l in ls]
     H.append(f'static const short logo_{k}[] = {{')
-    for l in ls: H.append(f'\t{len(l)}, ' + ', '.join(f'{x},{y}' for x, y in l) + ',')
+    for n, l in enumerate(ls): H.append(f'\t{-len(l) if n >= pink else len(l)}, ' + ', '.join(f'{x},{y}' for x, y in l) + ',')
     H.append('\t0 };'); names.append(f'{{ logo_{k}, {round((hi[1]-lo[1])/2/r*1000)} }}')
     print(f'{k:11s} {len(ls):3d} strokes {sum(len(l)-1 for l in ls):4d} lines, half height {round((hi[1]-lo[1])/2/r*1000)}')
     for l in ls: dr.line([(320+q % 2*640+x*.29, 140+q//2*280+y*.29) for x, y in l], fill=(120, 255, 200))

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Checks on the PC, in parallel: every 7th frame at both sizes with the address
 # and undefined-behaviour sanitizers (and no pixel outside a flagged cell), and
-# the player against libopenmpt.
+# the player against libopenmpt, and
+# the AGA size with its chunky to planar.
 cd "$(dirname "$0")/.." && mkdir -p build || exit 1
 gcc -O1 -g -DHOST -ffast-math -fsingle-precision-constant -fsanitize=address,undefined -fno-sanitize-recover \
     src/{host,gfx,scene,player}.c -lm -o build/host_san || exit 1
@@ -10,8 +11,11 @@ build/host_san music/mesh.mod 1280 720 3 99999 21 > /dev/null 2> build/t2 & b=$!
 ( build/host music/mesh.mod audio > build/own.raw &&
   ffmpeg -loglevel error -y -f libopenmpt -i music/mesh.mod -f s16le -ar 48000 build/ref.raw &&
   python3 tools/cmpaudio.py build/own.raw build/ref.raw ) & c=$!
+( gcc -O2 tools/c2p_test.c -o build/c2p_test && build/c2p_test &&
+  build/host_san music/mesh.mod 320 256 5 99999 21 > /dev/null 2> build/t3 && echo "320x256 frames: ok" ) & d=$!
 rc=0
 wait $a && echo "640x480 frames: ok"  || { echo "640x480 FAILED"; tail -3 build/t1; rc=1; }
 wait $b && echo "1280x720 frames: ok" || { echo "1280x720 FAILED"; tail -3 build/t2; rc=1; }
 wait $c || { echo "player FAILED"; rc=1; }
+wait $d || { echo "c2p or 320x256 FAILED"; tail -3 build/t3; rc=1; }
 exit $rc

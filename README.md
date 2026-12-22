@@ -1,7 +1,10 @@
 # Mesh
 
+[![build](https://github.com/ranzbak/amiga-mesh-rtg/actions/workflows/build.yml/badge.svg)](https://github.com/ranzbak/amiga-mesh-rtg/actions/workflows/build.yml)
+
 A three minute wireframe demo for the Amiga with a 68040 or 68060 and a
-Picasso96 graphics card, made for the OpenAARS Minimig.
+Picasso96 graphics card, made for the OpenAARS Minimig. A 68020 or 68030 without
+FPU and a plain AGA Amiga work too, slower.
 
 ![Six moments from the demo: the first friend, the Netherlands, Europe, alone, the globe, everyone together](docs/screenshot.png)
 
@@ -23,14 +26,14 @@ Idea: Ranzbak. Code and music: Kloot.
 
 | part | needed |
 |---|---|
-| CPU | 68040 or 68060 with FPU |
-| Graphics | a card or core with Picasso96, and a 640x480 mode in 8 bit (1280x720 for `HIRES`) |
+| CPU | 68040 or 68060 with FPU; without one (or on a 68020/68030) Mesh does its sums in software and runs as a slide show: a 68030 at 28 MHz needs a few seconds a frame |
+| Graphics | a card or core with Picasso96, and a 640x480 mode in 8 bit (1280x720 for `HIRES`); without one, the AGA chipset at 320x256 (320x200 on NTSC) |
 | Chip RAM | 280 KB free, for the music |
 | Kickstart | 3.0 or newer |
 
 It was written for the OpenAARS Minimig, an FPGA Amiga with a 68040 core and
-its own RTG display. So far it is tested in FS-UAE, with an emulated 68040 and
-its Picasso96 card (`uaegfx`).
+its own RTG display, and runs there in sync with the music. It also runs in
+FS-UAE, with an emulated 68040 and its Picasso96 card (`uaegfx`).
 
 ## Quick start
 
@@ -39,9 +42,9 @@ its Picasso96 card (`uaegfx`).
 2. Unpack it on the Amiga, for instance with UnZip from Aminet.
 3. Open the `Mesh` drawer and double-click the icon.
 
-ESC, a mouse button or CTRL-C ends the demo. From a Shell it has options:
+ESC, F10, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 
-    Mesh [HIRES] [STATS] [FROM <pattern>]
+    Mesh [HIRES] [STATS] [FROM <pattern>] [NOFPU] [AGA] [LOOP]
 
 | option | meaning |
 |---|---|
@@ -49,6 +52,9 @@ ESC, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 | `HIRES` | 1280x720, 8 bit |
 | `STATS` | print the frame rate of every pattern at the end |
 | `FROM n` | start at pattern n (0-24; a pattern is 7.68 s) |
+| `NOFPU` | do the sums in software, as on a CPU without FPU |
+| `AGA` | use the AGA chipset, also when Picasso96 is there |
+| `LOOP` | play the demo again and again, until it is ended |
 
 ## Build
 
@@ -67,6 +73,13 @@ extension for VSCode:
 
 Another place for the compiler: `make TOOLS=/path/to/bin/linux` (the folder
 with `elf2hunk` and `opt/`). ffmpeg must have libopenmpt, as Ubuntu's has.
+
+GitHub Actions (`.github/workflows/build.yml`) builds `Mesh.zip` with the same
+compiler on every push; the badge at the top shows whether main builds. A tag
+that starts with `v` also publishes `Mesh.zip` on the releases page:
+
+    git tag v1.1
+    git push origin v1.1
 
 ## Change
 

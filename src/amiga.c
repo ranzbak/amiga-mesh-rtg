@@ -6,6 +6,7 @@
 #include <workbench/startup.h>
 #include <intuition/intuition.h>
 #include <graphics/gfxbase.h>
+#include <graphics/modeid.h>
 #include <hardware/custom.h>
 #include <hardware/cia.h>
 #include <hardware/dmabits.h>
@@ -17,6 +18,8 @@
 #include "gfx.h"
 #include "player.h"
 #include "scene.h"
+#include "c2p.h"
+void soft_gfx_init(void), soft_scene_init(void), soft_scene_draw(long);   /* built without FPU */
 
 #define custom ((volatile struct Custom *)0xdff000)
 #define ciaa   ((volatile struct CIA *)0xbfe001)
@@ -154,6 +157,8 @@ static struct ScreenBuffer *sb[3];
 static ULONG lut[1 + 768 + 1];
 static UWORD *blank;
 static void *fbmem;
+static int aga;                                 /* no Picasso96: 8 bitplanes */
+static u8 *was[3];                              /* AGA: a 32 pixel block of this buffer is not black */
 
 static void palette(void)
 {
@@ -188,25 +193,53 @@ static void blit(struct BitMap *bm)
 	if (lock) p96UnlockBitMap(bm, lock);
 }
 
-static const char *run(int hires, int stats, int from)
+/* AGA: the drawn 32 pixel blocks to the bitplanes, and blocks drawn here three frames ago back to black */
+static void planar(struct BitMap *bm, u8 *w)
+{
+	UWORD *f = (UWORD *)cell;
+	unsigned int *s = (unsigned int *)fb, d[8];
+	int x, y, i;
+
+	for (y = 0; y < H; y++) {
+		long o = (long)y * bm->BytesPerRow;
+		for (x = W >> 5; x; x--, f++, s += 8, w++, o += 4) {
+			if (*f) {
+				for (i = 0; i < 8; i++) { d[i] = s[i]; s[i] = 0; }
+				*f = 0; *w = 1;
+				c2p32(d);
+			} else if (*w) {
+				*w = 0;
+				for (i = 0; i < 8; i++) d[i] = 0;
+			} else continue;
+			for (i = 0; i < 8; i++) *(unsigned int *)(bm->Planes[c2p_plane[i]] + o) = d[i];
+		}
+	}
+}
+
+static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop)
 {
 	static struct RastPort rp;
 	static UWORD frames[DEMO_TICKS / PATTERN_TICKS];
 	struct TagItem mt[] = {
 		{ TAG_P96(3), 0 }, { TAG_P96(4), 0 }, { TAG_P96(5), 8 },        /* width, height, depth */
 		{ TAG_P96(1), 1UL << 1 }, { TAG_DONE, 0 } };                    /* RGBFB_CLUT only */
-	ULONG id, smp;
+	ULONG id = INVALID_ID, smp;
 	long last = -1, now = 0, drawn = 0, i;
 	int b = 0;
 
-	if ((SysBase->AttnFlags & (AFF_68040 | AFF_FPU40)) != (AFF_68040 | AFF_FPU40))
-		return "Mesh needs a 68040 or 68060 with FPU.";
-	if (!(P96Base = OpenLibrary((STRPTR)"Picasso96API.library", 2)))
-		return "Mesh needs Picasso96.";
+	/* the FPU copy is 68040 code: a 68881 or 68882 lacks fsadd and friends */
+	int fpu = !nofpu && (SysBase->AttnFlags & (AFF_68040 | AFF_FPU40)) == (AFF_68040 | AFF_FPU40);
+
+	if (!(SysBase->AttnFlags & AFF_68020)) return "Mesh needs a 68020 or better.";
 	W = hires ? 1280 : 640; H = hires ? 720 : 480;
 	mt[0].ti_Data = W; mt[1].ti_Data = H;
-	if ((id = p96BestModeIDTagList(mt)) == (ULONG)INVALID_ID)
-		return hires ? "No 1280x720 8 bit Picasso96 mode." : "No 640x480 8 bit Picasso96 mode.";
+	if (!useaga && (P96Base = OpenLibrary((STRPTR)"Picasso96API.library", 2))) id = p96BestModeIDTagList(mt);
+	if (id == (ULONG)INVALID_ID) {          /* the chipset: lores, flicker free on any monitor */
+		if (!(GfxBase->ChipRevBits0 & GFXF_AA_ALICE)) return "Mesh needs Picasso96 or AGA.";
+		aga = 1; id = LORES_KEY;
+		W = 320; H = GfxBase->DisplayFlags & PAL ? 256 : 200;
+		for (i = 0; i < 3; i++) if (!(was[i] = AllocVec(W * H / 32, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
+	}
 
 	smp = module_end - module;
 	if (!(chipmod = AllocMem(smp, MEMF_CHIP))) return "Not enough chip RAM for the music.";
@@ -217,7 +250,7 @@ static const char *run(int hires, int stats, int from)
 	    !(cell = AllocVec((long)W * H / 16, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
 	fb = (u8 *)(((ULONG)fbmem + 15) & ~15UL);
 	blank = AllocVec(12, MEMF_CHIP | MEMF_CLEAR);
-	gfx_init(); scene_init();
+	if (fpu) { gfx_init(); scene_init(); } else { soft_gfx_init(); soft_scene_init(); }
 
 	lut[0] = 256L << 16;
 	scr = OpenScreenTags(NULL, SA_DisplayID, id, SA_Width, W, SA_Height, H, SA_Depth, 8, SA_Type, CUSTOMSCREEN,
@@ -227,7 +260,7 @@ static const char *run(int hires, int stats, int from)
 	palette();
 	win = OpenWindowTags(NULL, WA_CustomScreen, (ULONG)scr, WA_Left, 0, WA_Top, 0, WA_Width, W, WA_Height, H,
 			     WA_Borderless, TRUE, WA_Backdrop, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_NoCareRefresh, TRUE,
-			     WA_SimpleRefresh, TRUE, WA_IDCMP, IDCMP_VANILLAKEY | IDCMP_MOUSEBUTTONS, TAG_DONE);
+			     WA_SimpleRefresh, TRUE, WA_IDCMP, IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS, TAG_DONE);
 	if (!win) return "Cannot open the window.";
 	if (blank) SetPointer(win, blank, 1, 16, 0, 0);
 	sb[0] = AllocScreenBuffer(scr, NULL, SB_SCREEN_BITMAP);
@@ -251,19 +284,27 @@ static const char *run(int hires, int stats, int from)
 		while ((now = mod_ticks) == last)
 			if (Wait(tickmask | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) quit = 1;
 		while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
-			if ((m->Class == IDCMP_VANILLAKEY && m->Code == 27) ||
+			if ((m->Class == IDCMP_VANILLAKEY && m->Code == 27) || (m->Class == IDCMP_RAWKEY && m->Code == 0x59) ||  /* ESC, F10 */
 			    (m->Class == IDCMP_MOUSEBUTTONS && !(m->Code & IECODE_UP_PREFIX))) quit = 1;
 			ReplyMsg((struct Message *)m);
 		}
-		if (quit || now >= DEMO_TICKS) break;
+		if (quit) break;
+		if (now >= DEMO_TICKS) {
+			if (!loop) break;
+			Disable(); mod_init(chipmod, smp); Enable();    /* the music from the top; the scene follows its ticks */
+			last = -1;
+			continue;
+		}
 		last = now;
 		b = b == 2 ? 0 : b + 1;                 /* the card cleared this one a frame ago */
-		scene_draw(now);
-		blit(sb[b]->sb_BitMap);
+		if (fpu) scene_draw(now); else soft_scene_draw(now);
+		if (aga) planar(sb[b]->sb_BitMap, was[b]); else blit(sb[b]->sb_BitMap);
 		palette();
 		while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
-		rp.BitMap = sb[b == 2 ? 0 : b + 1]->sb_BitMap;
-		RectFill(&rp, 0, 0, W - 1, H - 1);
+		if (!aga) {
+			rp.BitMap = sb[b == 2 ? 0 : b + 1]->sb_BitMap;
+			RectFill(&rp, 0, 0, W - 1, H - 1);
+		}
 		frames[now / PATTERN_TICKS]++; drawn++;
 	}
 	music_stop();
@@ -276,6 +317,7 @@ static const char *run(int hires, int stats, int from)
 		}
 		a[0] = drawn; a[1] = last + 1 - from * PATTERN_TICKS;
 		VPrintf((STRPTR)"%ld frames in %ld ticks of 20 ms\n", a);
+		if (!fpu) PutStr((STRPTR)"without FPU\n");
 	}
 	return 0;
 }
@@ -290,6 +332,7 @@ static void cleanup(void)
 	if (scr) CloseScreen(scr);
 	if (chipmod) FreeMem(chipmod, module_end - module);
 	if (blank) FreeVec(blank);
+	for (i = 0; i < 3; i++) if (was[i]) FreeVec(was[i]);
 	if (cell) FreeVec(cell);
 	if (fbmem) FreeVec(fbmem);
 	if (P96Base) CloseLibrary(P96Base);
@@ -300,7 +343,7 @@ int go(void)
 	struct Process *pr;
 	struct Message *wb = 0;
 	struct RDArgs *ra = 0;
-	LONG arg[3] = { 0, 0, 0 };
+	LONG arg[6] = { 0, 0, 0, 0, 0, 0 };
 	const char *err = 0;
 	int rc = 20;
 
@@ -311,10 +354,10 @@ int go(void)
 	IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
 	GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
 	if (DOSBase && IntuitionBase && GfxBase) {
-		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
+		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
 		else {
 			BYTE pri = pr->pr_Task.tc_Node.ln_Pri;
-			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0);
+			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5]);
 			cleanup();
 			SetTaskPri((struct Task *)pr, pri);
 			rc = err ? 10 : 0;

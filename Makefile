@@ -4,7 +4,7 @@ CROSS   = $(TOOLS)/opt/bin/m68k-amiga-elf-
 SRC     = src/amiga.c src/gfx.c src/scene.c src/player.c
 HDR     = $(sort $(wildcard src/*.h) src/logos.h src/map.h)
 FLAGS   = -Ofast -fsingle-precision-constant -Wall -Wextra
-M68K    = -m68040 -mhard-float -nostdlib -fomit-frame-pointer -fno-tree-loop-distribute-patterns \
+M68K    = -nostdlib -fomit-frame-pointer -fno-tree-loop-distribute-patterns \
           -Wno-pointer-sign -Wno-volatile-register-var -Wno-unused-parameter -Wno-array-bounds
 SIZE   ?= 640 480
 
@@ -16,8 +16,20 @@ Mesh.info: tools/mkicon.py | build
 Mesh: build/mesh.elf
 	$(TOOLS)/elf2hunk $< $@ > /dev/null
 
-build/mesh.elf: $(SRC) $(HDR) music/mesh.mod | build
-	$(CROSS)gcc $(FLAGS) $(M68K) -g -flto -flto-partition=one -fwhole-program -Wl,--emit-relocs,-Ttext=0,-Map=build/mesh.map $(SRC) -o $@
+FPU     = -m68040 -mhard-float
+SOFT    = -m68020 -msoft-float -DSOFT
+XX      = -x c++ -std=gnu++20 -fno-exceptions -fno-rtti -Wno-extra
+
+build/mesh.elf: $(SRC) $(HDR) music/mesh.mod build/soft.o | build
+	$(CROSS)gcc $(FLAGS) $(FPU) $(M68K) -g -flto -flto-partition=one -fwhole-program -Wl,--emit-relocs,-Ttext=0,-Map=build/mesh.map $(SRC) build/soft.o -o $@
+
+# the scene once more, for a CPU without FPU: as C++ with xfloat for float (src/xfloat.h); only the
+# ENTRY functions stay global, and it may call nothing from a runtime library: there is none
+build/soft.o: build/soft-gfx.o build/soft-scene.o
+	$(CROSS)gcc $(FLAGS) $(SOFT) $(M68K) -g -flto-partition=one -fwhole-program -r -flinker-output=nolto-rel $^ -o $@
+	@! $(CROSS)objdump -t $@ | grep -E '\*UND\*.* __' || { echo "$@ calls the runtime library"; rm $@; false; }
+build/soft-%.o: src/%.c $(HDR) | build
+	$(CROSS)gcc $(FLAGS) $(SOFT) $(XX) $(filter-out -Wno-pointer-sign,$(M68K)) -g -flto -c $< -o $@
 
 src/logos.h: tools/mklogos.py $(wildcard art/*)
 	python3 $<
@@ -30,6 +42,10 @@ music/mesh.mod: music/mkmod.py
 
 build/host: src/host.c src/gfx.c src/scene.c src/player.c $(HDR) | build
 	gcc -O2 -g -DHOST -ffast-math -fsingle-precision-constant -Wall -Wextra $(filter %.c,$^) -lm -o $@
+# the same with the engine of the copy without FPU
+build/host_xf: src/host.c src/gfx.c src/scene.c src/player.c $(HDR) | build
+	g++ -O2 -g -DHOST -DSOFT $(XX) -c src/gfx.c -o build/xf-gfx.o && g++ -O2 -g -DHOST -DSOFT $(XX) -c src/scene.c -o build/xf-scene.o
+	gcc -O2 -g -DHOST -ffast-math -fsingle-precision-constant src/host.c src/player.c build/xf-gfx.o build/xf-scene.o -lm -o $@
 
 # the whole demo as a film, with the music
 preview: build/mesh.mp4

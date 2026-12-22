@@ -3,7 +3,7 @@ Author:       Ranzbak (idea), Kloot (code, music)
 Type:         demo/misc
 Version:      1.0
 Architecture: m68k-amigaos >= 3.0.0
-Requires:     68040 or 68060 with FPU, Picasso96
+Requires:     68020 or better (68040/68060 with FPU for full speed), Picasso96 or AGA
 
 MESH
 
@@ -15,21 +15,27 @@ the OpenAARS Minimig.
 
 You need:
 
-- a 68040 or 68060 with FPU
+- a 68040 or 68060 with FPU; a 68020, 68030 or a CPU without FPU
+  runs it too, as a slide show (a 68030 at 28 MHz needs a few
+  seconds a frame)
 - Kickstart 3.0 or newer
-- Picasso96 with a 640x480 mode in 8 bit
+- Picasso96 with a 640x480 mode in 8 bit, or else the AGA chipset
+  (320x256)
 - 280 KB of free chip RAM
 
 Copy the Mesh drawer to any place and double-click the icon in it, or
 start it from a Shell:
 
-    Mesh [HIRES] [STATS] [FROM <pattern>]
+    Mesh [HIRES] [STATS] [FROM <pattern>] [NOFPU] [AGA] [LOOP]
 
     HIRES    1280x720 in place of 640x480
     STATS    print the frame rate of every part at the end
     FROM n   start at part n (0-24)
+    NOFPU    do the sums in software, as without FPU
+    AGA      use the AGA chipset, also when Picasso96 is there
+    LOOP     play it again and again, until it is ended
 
-ESC, a mouse button or CTRL-C ends the demo. The picture follows the
+ESC, F10, a mouse button or CTRL-C ends the demo. The picture follows the
 music: a slower machine shows fewer frames and stays in time.
 
 The logos in the credits belong to their groups. The coastlines come
