@@ -16,7 +16,7 @@
 - The 68040 FPU copy and the 68881/68882 copy do not change: PC float frames md5 stays `d3d9e2770b3813bf0a54d0e556ca230e` (`build/host music/mesh.mod 320 256 0 99999 97 | md5sum`), and `objdump -d build/f881.o` stays identical to the baseline from Task 1.
 - New engine code goes under `#ifdef SOFT` (not `LEAN`: `LEAN` is also the 68881 copy). `amiga.c` may change only to add the BENCH switch, the STATS lines and the dispatch to the new AGA path; its FPU path behaves as before.
 - `build/soft.o` must not reference any `__` helper (the Makefile check stays).
-- Story, timing, objects and text stay as they are; `LOWDETAIL` stays off.
+- Story, timing, objects and text stay as they are; `LOWDETAIL` stays off (a last resort, only with Paul's OK).
 - No anti-aliasing in the soft copy. AGA no-FPU: 320x256 (200 on NTSC), 8 bitplanes as layers map = planes 0-1, links = planes 2-3, nodes/text/logos = planes 4-7.
 - Integer world unit: 1/16 m in `int32`, origin The Hague, y up, as the km world now.
 - Speed is measured on the cycle-exact 68030 at 28 MHz (FS-UAE `e4`); the 50 MHz figure is CPU time x 28/50 against blitter time as measured.
@@ -168,6 +168,7 @@ extern const PreRun pre_vis[];
 - [ ] **Step 1:** Profile the current soft copy: the xfloat operation counter of `/tmp/claude-1000/-home-paul-work-fpga-Xilinx-artix7-MinimigAGA-TC64/a91ca8f8-4d0f-499a-a3ea-f5372033bc27/scratchpad/cnt/` (`cnt.c`, `agg.py`; read them) on `host_xf`, plus STATS on the emulator. Log the top 10 functions.
 - [ ] **Step 2: Write the failing test:** in `pre_test.c`, for every tick of 200 random slots, every table point that `proji` puts on screen (with margin) and in front of the horizon lies in one of the slot's runs.
 - [ ] **Step 3:** Generate the visible lists in `precalc.c`; the bulk drawers loop over the slot's runs only.
+- [ ] **Step 3b: Map simplification per zoom band (Paul, 2026-12-22).** In `precalc.c`, simplify the three map outlines (nl, Europe, world), the coast and the river per band of camera distance: bands are powers of 2 of `alt` over the ranges where each outline is drawn, only the bands the camera table visits. Douglas-Peucker (or similar) in world coordinates; a band's tolerance is 0.5 px at the nearest camera distance of the band for the 640x480 focal length (one table serves 320x256 too). At run time a frame picks its band from `alt`; the visible lists (`PreRun`) index the band's table. `SOFT` only; the FPU copies keep their full maps. **Test:** the soft copy with and without simplification through the same draw list and plotter: share of lit pixels with no counterpart within 1 px, median at most 0.2 %, worst at most 1 %; plus `Mesh BENCH NOFPU`. **Log:** points and lines per frame before and after, for patterns 10-12 and 16-24.
 - [ ] **Step 4:** Give the builders on top of the profile integer versions under `SOFT` (expected `node`/`part`, `arc`/`links`, `ring`/`wave`, `box`/`mill`/`city`), one at a time, each followed by `tools/test.sh` and `Mesh BENCH NOFPU` (log). Stop converting when the next one would gain under 3%.
 - [ ] **Step 5:** `tools/baseline.sh check`; commit.
 
@@ -213,7 +214,7 @@ void model_line(const BlitLine *b, unsigned char *plane, int bpr);      /* the P
 
 - [ ] **Step 1:** From the Task 6 STATS and a fresh profile, list every function over 5% of the CPU frame time; log it.
 - [ ] **Step 2:** For each, in order: write the asm version; it must pass the same test as the C (`fix_test`, `layer_test`, `tools/test.sh`); keep it only if `Mesh BENCH NOFPU AGA` improves by 2% or more (log both).
-- [ ] **Step 3:** Done when the 50 MHz estimate is 15 fps or more in every pattern, or when no function over 5% is left. If patterns stay below 15, log which and why, and stop: Paul decides (the spec's fallback is moving more lines to single-plane values).
+- [ ] **Step 3:** Done when the 50 MHz estimate is 15 fps or more in every pattern, or when no function over 5% is left. If patterns stay below 15 fps at the 50 MHz estimate after the assembly work and the map simplification (Task 5), log which patterns and whether each is CPU- or blitter-bound, then stop and report: Paul decides. Not in this plan (Paul, 2026-12-22): moving more lines to single-plane values (the layer values stay as Task 6 has them), streaming precomputed screen coordinates (later), and `LOWDETAIL` (last resort, only with Paul's OK).
 - [ ] **Step 4:** `tools/baseline.sh check`; commit.
 
 ### Task 8: Packed Mesh and the floppy

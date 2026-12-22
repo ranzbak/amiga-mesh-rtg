@@ -126,6 +126,16 @@ soft copy includes:
   tables can be on screen and in front of the horizon, with a margin for the slot's
   camera motion. Points outside them are not transformed.
 - The soft copy then skips `fly()`, `scene_init`'s geometry and most of `graticule()`.
+- **Map simplification per zoom band (Paul's decision, 2026-12-22):** the PC simplifies the
+  three map outlines (nl, Europe, world), the coast and the river per band of camera distance
+  (powers of 2 of `alt`, over the ranges where each outline is drawn; only the bands the camera
+  table actually visits are generated). Douglas-Peucker in world coordinates, with a band's
+  tolerance 0.5 px at the nearest camera distance of that band for the 640x480 focal length
+  (stricter than 320x256, so one table serves both). A frame picks its band from `alt`; the
+  visible lists index the band's table. Under `SOFT` only: the FPU copies keep their full maps.
+- The camera table keeps eye, axes, zoom, lon and lat (36 bytes an entry); `alt`, `fogfar` and
+  the horizon terms follow from the eye at run time, as in `fly()`. `gLon` is stored taken into
+  [-180, 180) (it reaches -355.7 degrees); the grid windows repeat every 360 degrees.
 
 ### 3. Lines as a draw list
 
@@ -183,6 +193,13 @@ plot loop. Inline asm in C, or a `.s` file through `m68k-amiga-elf-as`; under `S
   starts in AGA mode (no Picasso96 on a boot floppy).
 - Both tools have to be fetched, locally and in CI: Shrinkler built from source, and
   amitools' `xdftool` for the image (not fetched yet).
+
+## Later
+
+- Streaming precomputed screen coordinates for the busiest patterns: an option for later, not
+  in this plan.
+- `LOWDETAIL` is a last resort, only with Paul's OK; the layer values stay as in section 4
+  (no moving more lines to single-plane values for now).
 
 ## Verification
 
