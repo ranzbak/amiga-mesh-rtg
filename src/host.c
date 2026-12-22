@@ -83,9 +83,13 @@ int main(int argc, char **argv)
 			if (raw) { printf("P5 %d %d 255\n", W, H); fwrite(fb, 1, W * H, stdout); }
 			else { printf("P6 %d %d 255\n", W, H); fwrite(out, 3, W * H, stdout); }
 			{
-				long bl = 0;                    /* the blits: one a plane, two for a wide line */
-				for (i = 0; i < dl_n[dl_cur]; i++) bl += __builtin_popcount(layer_value(&dl[dl_cur][i])) * (dl[dl_cur][i].w > 1 ? 2 : 1);
-				fprintf(stderr, "%ld %ld %ld %ld %d %ld\n", n, st_lines, st_steps, st_verts, dl_n[dl_cur], bl);
+				long bl = 0, px = 0;            /* the blits: one a plane, two for a wide line; their pixels */
+				for (i = 0; i < dl_n[dl_cur]; i++) {
+					const DLine *l = &dl[dl_cur][i];
+					int k = __builtin_popcount(layer_value(l)) * (l->w > 1 ? 2 : 1), dx = abs(l->x1 - l->x0), dy = abs(l->y1 - l->y0);
+					bl += k; px += (long)k * ((dx > dy ? dx : dy) + 1);
+				}
+				fprintf(stderr, "%ld %ld %ld %ld %d %ld %ld\n", n, st_lines, st_steps, st_verts, dl_n[dl_cur], bl, px);
 			}
 			memset(fb, 0, W * H);
 			continue;

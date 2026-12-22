@@ -234,3 +234,118 @@ Task 6) the CPU frame is 476 ms at 28 MHz: 267 ms at 50 MHz, 3.7 fps; the goal i
   the time of the list before.)
 - `tools/test.sh`: all ok (99 frames soft vs float median 0.00 %, worst 1.38 %; layers ok);
   `tools/baseline.sh check`: ok.
+
+## Task 7: the hot loops (stopped at the stop condition: Paul decides)
+
+Read first (Step 1b): `amiga-bootcamp/17_demoscene/3d_rendering.md`, `timing_optimization.md`,
+`copper_effects.md`. Techniques that apply here: blitter-CPU interleaving / keeping the blitter busy
+without waiting on it, register-resident code (no stack calls), table set-up of the line blits;
+reciprocal tables do not (the projection already does one `muls.l`/`divs.l` pair a coordinate in
+inline asm, `muldiv`); copper effects have nothing to give this scene.
+
+### Step 1: profile (Task 6 end; bench 458.2 ms a frame at 28 MHz)
+
+- The blitter path's CPU cost: the same bench without starting any blit 371.3 ms, so the blits cost
+  87 ms a frame (1,062 blits: 82 us each, in QBlit interrupts).
+- Where a blit's cost goes (e4 microbenchmarks, 10,000 each, the 8-plane screen on): a chip register
+  read or write 1.09 us; the 17 register writes of a line blit 9.6 us; `WaitBlit` on an idle blitter
+  3.8 us; `layer_value` + `blit_setup` (C calls) 34 us. Blitter fed synchronously at the frame end
+  (`-DBLITSYNC`) 489.0 ms; the same without writing BLTSIZE (CPU only) 475.1 ms: the blitter's own
+  work is about 14 ms of the 115, the rest is the CPU feeding it. PC count: 1,161 blits and 10,800
+  pixels a frame, 9.3 pixels a blit.
+- xfloat operations (PC counter with 68030 weights, bench ticks): about 140 ms of the frame;
+  `operator+` (not inlined) 15.4 % of that, about 6 % of the frame; every other function under 5 %
+  of the frame (`place` 8.7 % of the operations, 3.3 % of the frame; `ss` 2.4 %; `linepi` 2.2 %).
+- Over 5 % of the frame: the blitter feed (17-19 %) and the xfloat add (about 6 %). Nothing else:
+  the rest of the scene is spread over many small functions (links 71-81, nodes 55-66 ms a frame
+  in parts, each a mix of xfloat terms and the integer pipeline, already inline asm where it counts).
+
+### Step 2: changes (bench `BENCH STATS NOFPU AGA`, ms a frame at 28 MHz; QBlit runs vary about 2 %)
+
+| change | technique | bench | kept |
+|---|---|---|---|
+| Task 6 end (QBlit, set-up in the interrupt) | | 458.2 (274/50) | |
+| feed from the scene: a poll with every line added, `OwnBlitter`/`DisownBlitter` a blit, no interrupt | keeping the blitter busy without waiting on it | 482.0 (289/50) | no: polls find the blitter busy, the rest is fed at the end (61 ms) |
+| same, poll every 8th line | | 481.2 | no |
+| same, without Own/Disown (measuring only) | | 475.8 | no (Own/Disown cost 6 ms) |
+| xfloat `operator+` always inline (poll feed) | register-resident, no stack call | 470.7 (283/50): -2.3 % | yes |
+| `layer_value`, `blit_setup` inline in `layers.h`, row offset by `mulu.w` (poll feed) | octant set-up inline | 455.9 (274/50): -3.1 % | yes |
+| all register sets in one tight pass at the frame end, the feed only writes registers (poll feed) | blit table | 443.7 (266/50): -2.7 % | no, see below |
+| that table with the QBlit feed | | 398-421 | no: wrong, draws nothing |
+| **QBlit feed of Task 6 + the two kept changes** | | **435.0 (261/50), 450.4 (270/50)** | **yes** |
+
+The table with QBlit looked fastest but drew nothing: the node function was called twice a list
+(the first two clears) and then the cleanup came (`SHOW` screenshots: stripes, then #80000004; a
+counter: 24 calls in 12 frames). Not understood: the same function body fed by polling draws right
+(screenshots 0.00-1.63 % as Task 6), the same QBlit set-up with the Task 6 function draws right. The
+poll feed with the table and the QBlit feed without it are equal on the bench (443.7 against
+435.0/450.4); the plan says QBlit, so QBlit stays and the table goes.
+
+Net: 458.2 -> about 443 ms a frame at 28 MHz (-3 %, inside the noise of one QBlit run). `Mesh`
+1,394,320 bytes (1,349,968 without the inlined add: +44 KB).
+
+### Step 3: the stop condition
+
+Full demo, `STATS NOFPU AGA`, e4 28 MHz, the kept build: 475 frames in 9,587 ticks; scene 370 ms a
+frame, to the screen 19. Columns: cpu = the scene plus `blitter()` (its passes over the list, the
+palettes, any wait; Task 6's table left `blitter()` out), measured; blitter (queue) = the QBlit list
+from start to cleanup, interrupts included, measured; blitter alone = the list fed at once at the
+frame end (`-DBLITSYNC`, the poll + table build, its CPU feed between blits included), measured;
+50 MHz = 1000 / max(cpu x 28/50, blitter alone), estimated.
+
+| pattern | fps 28 MHz | cpu ms | blitter (queue) ms | blitter alone ms | cpu x 28/50 | fps 50 MHz est. | bound |
+|---|---|---|---|---|---|---|---|
+| 0 | 5.0 | 201 | 44 | 21 | 113 | 8.9 | CPU (5x) |
+| 1 | 5.5 | 176 | 30 | 17 | 99 | 10.1 | CPU (6x) |
+| 2 | 4.8 | 210 | 34 | 19 | 118 | 8.5 | CPU (6x) |
+| 3 | 3.2 | 310 | 46 | 26 | 174 | 5.8 | CPU (7x) |
+| 4 | 2.6 | 376 | 64 | 30 | 211 | 4.7 | CPU (7x) |
+| 5 | 2.8 | 352 | 68 | 32 | 197 | 5.1 | CPU (6x) |
+| 6 | 2.8 | 345 | 39 | 22 | 193 | 5.2 | CPU (9x) |
+| 7 | 2.4 | 393 | 52 | 38 | 220 | 4.5 | CPU (6x) |
+| 8 | 1.6 | 568 | 117 | 57 | 318 | 3.1 | CPU (6x) |
+| 9 | 1.5 | 565 | 112 | 63 | 316 | 3.2 | CPU (5x) |
+| 10 | 1.5 | 596 | 106 | 61 | 334 | 3.0 | CPU (5x) |
+| 11 | 1.3 | 639 | 99 | 86 | 358 | 2.8 | CPU (4x) |
+| 12 | 1.6 | 559 | 116 | 64 | 313 | 3.2 | CPU (5x) |
+| 13 | 3.1 | 308 | 47 | 22 | 172 | 5.8 | CPU (8x) |
+| 14 | 3.5 | 291 | 42 | 23 | 163 | 6.1 | CPU (7x) |
+| 15 | 2.9 | 323 | 52 | 26 | 181 | 5.5 | CPU (7x) |
+| 16 | 1.8 | 538 | 109 | 49 | 301 | 3.3 | CPU (6x) |
+| 17 | 1.8 | 535 | 128 | 59 | 300 | 3.3 | CPU (5x) |
+| 18 | 1.9 | 508 | 118 | 56 | 284 | 3.5 | CPU (5x) |
+| 19 | 1.6 | 573 | 117 | 51 | 321 | 3.1 | CPU (6x) |
+| 20 | 1.3 | 699 | 126 | 69 | 391 | 2.6 | CPU (6x) |
+| 21 | 1.3 | 795 | 176 | 82 | 445 | 2.2 | CPU (5x) |
+| 22 | 1.5 | 576 | 115 | 61 | 323 | 3.1 | CPU (5x) |
+| 23 | 1.6 | 548 | 125 | 62 | 307 | 3.3 | CPU (5x) |
+| 24 | 1.7 | 537 | 111 | 66 | 301 | 3.3 | CPU (5x) |
+
+**Every pattern is below 15 fps at the 50 MHz estimate (2.2 to 10.1 fps), and every one is CPU-bound,
+by 4 to 9 times the blitter's time.** No function over 5 % of the frame is left that asm can take on:
+the scene's time is spread over thousands of xfloat terms (about 140 ms a frame in all, each operation
+already a few instructions: `muls.l`, `bfffo`) and the integer pipeline (`proji` + `linepi` +
+`line2i`, inline asm where it multiplies and divides). Single-plane values (Paul's fallback) would
+not help any pattern now: none is blitter-bound. In the limit of a fast CPU three patterns would be:
+11 (86 ms), 21 (82 ms) and 20 (69 ms) are over the 66.7 ms of 15 fps with the blitter alone at 28 MHz
+feeding; there fewer blits (single-plane values, about 1.1 blits a line now) would help, but most of
+the blitter-alone time is the per-blit feed (about 14 ms of the 115 on the bench is the blitter's own
+work), so a 50 MHz CPU feeding faster helps those more.
+
+What is left is the size of the work: about 389 ms of CPU a frame at 28 MHz (scene 370, `blitter()`
+19) against 119 ms at 28 MHz for 15 fps at 50 MHz: 3.3 times too slow in the average frame, 6.7
+times in pattern 21. The
+options are Paul's: streaming precomputed screen coordinates, `LOWDETAIL`, or converting what is
+left of the xfloat scene (links, nodes, place: about 165 ms of the 443 ms bench frame) to the integer world.
+
+Caveat, not verified: e4's 68030 runs its code from Zorro III fast RAM (`zorro_iii_memory`), on an
+A1200 a slow bus in cycle-exact mode; a real 50 MHz accelerator has 32-bit RAM on its own bus.
+`layer_value` + `blit_setup` took 950 cycles in the microbenchmark, about twice what the instructions
+would take with the caches. So the estimates may be pessimistic, perhaps by up to 2 times; an attempt
+with processor-slot RAM (`uae_mbresmem_high_size`) did not boot (Kickstart does not add it without
+an accelerator ROM). Real hardware or an accelerator config would settle it.
+
+Tests (this task, once): `tools/test.sh` all ok (tables, integer projection, xfloat, frames at all
+sizes, soft against float median 0.00 % worst 1.38 %, layers, c2p); `tools/baseline.sh check` ok.
+Emulator `BENCH SHOW` screenshots of the kept code against the PC model: 0.07 %, 1.63 %, 1.27 %,
+0.46 % (the first four ticks; as Task 6).

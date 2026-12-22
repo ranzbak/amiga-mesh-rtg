@@ -41,7 +41,7 @@ struct xfloat {
 
 	XI friend constexpr xfloat operator-(xfloat a) { a.m = -a.m; return a; }
 	friend constexpr xfloat operator+(xfloat a) { return a; }
-	friend constexpr xfloat operator+(xfloat a, xfloat b)
+	XI friend constexpr xfloat operator+(xfloat a, xfloat b)
 	{
 		if (!b.m) return a;
 		if (!a.m) return b;

@@ -405,8 +405,9 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		t1 = eclock(); ph[0] += t1 - t0; t0 = t1;
 		if (bl) {
 			blitter(b);
-			t1 = eclock(); ph[1] += t1 - t0; t0 = t1;
-			cpu[now / PATTERN_TICKS] += ph[0] - c0; c0 = ph[0];
+			t1 = eclock(); ph[1] += t1 - t0;
+			cpu[now / PATTERN_TICKS] += ph[0] - c0 + (t1 - t0); c0 = ph[0];     /* the scene and blitter(): its passes over the list, the palettes, any wait */
+			t0 = t1;
 			bt[now / PATTERN_TICKS] += bq_time();       /* the list before: near enough per pattern */
 		} else {
 			if (aga) planar(sb[b]->sb_BitMap, was[b]); else blit(sb[b]->sb_BitMap);
@@ -429,7 +430,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 			long t = (i + 1) * PATTERN_TICKS > last ? last + 1 - i * PATTERN_TICKS : PATTERN_TICKS;
 			a[0] = i; a[1] = frames[i] * 50L / t; a[2] = frames[i] * 500L / t % 10;
 			VPrintf((STRPTR)"pattern %2ld: %2ld.%ld frames a second\n", a);
-			if (bl && TimerBase && frames[i]) {  /* CPU and blitter ms a frame, and the estimate at 50 MHz: the CPU's part x 28/50 */
+			if (bl && TimerBase && frames[i]) {  /* CPU and blitter ms a frame, and the estimate at 50 MHz: the CPU's part x 28/50, the blitter's as is */
 				ULONG k = ph[4] / 1000 * frames[i], c = cpu[i] / k, d = bt[i] / k, e = c * 28 / 50 > d ? c * 28 / 50 : d;
 				a[0] = c; a[1] = d; a[2] = e ? 10000 / e : 0; a[3] = a[2] % 10; a[2] /= 10;
 				VPrintf((STRPTR)"            cpu %ld ms, blitter %ld ms: at 50 MHz %ld.%ld frames a second\n", a);
