@@ -196,10 +196,12 @@ plot loop. Inline asm in C, or a `.s` file through `m68k-amiga-elf-as`; under `S
 
 ## Later
 
-- Streaming precomputed screen coordinates for the busiest patterns: an option for later, not
-  in this plan.
-- `LOWDETAIL` is a last resort, only with Paul's OK; the layer values stay as in section 4
-  (no moving more lines to single-plane values for now).
+Fallbacks Paul may choose after seeing the results; not in this plan:
+
+- Moving more lines to single-plane values (fewer blits a line): helps only where the blitter
+  is the limit. The layer values stay as in section 4 until then.
+- Streaming precomputed screen coordinates for the busiest patterns.
+- `LOWDETAIL`: a last resort, only with Paul's OK.
 
 ## Verification
 

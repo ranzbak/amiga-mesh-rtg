@@ -214,7 +214,7 @@ void model_line(const BlitLine *b, unsigned char *plane, int bpr);      /* the P
 
 - [ ] **Step 1:** From the Task 6 STATS and a fresh profile, list every function over 5% of the CPU frame time; log it.
 - [ ] **Step 2:** For each, in order: write the asm version; it must pass the same test as the C (`fix_test`, `layer_test`, `tools/test.sh`); keep it only if `Mesh BENCH NOFPU AGA` improves by 2% or more (log both).
-- [ ] **Step 3:** Done when the 50 MHz estimate is 15 fps or more in every pattern, or when no function over 5% is left. If patterns stay below 15 fps at the 50 MHz estimate after the assembly work and the map simplification (Task 5), log which patterns and whether each is CPU- or blitter-bound, then stop and report: Paul decides. Not in this plan (Paul, 2026-12-22): moving more lines to single-plane values (the layer values stay as Task 6 has them), streaming precomputed screen coordinates (later), and `LOWDETAIL` (last resort, only with Paul's OK).
+- [ ] **Step 3:** Done when the 50 MHz estimate is 15 fps or more in every pattern, or when no function over 5% is left. If patterns stay below 15 fps at the 50 MHz estimate after the assembly work and the map simplification (Task 5), log which patterns and whether each is CPU- or blitter-bound, and for each whether moving more lines to single-plane values would help it (only if blitter-bound), then stop and report: Paul decides. Fallbacks Paul may choose later, not applied in this plan (Paul, 2026-12-22): moving more lines to single-plane values (the layer values stay as Task 6 has them), streaming precomputed screen coordinates, and `LOWDETAIL` (last resort, only with Paul's OK).
 - [ ] **Step 4:** `tools/baseline.sh check`; commit.
 
 ### Task 8: Packed Mesh and the floppy
