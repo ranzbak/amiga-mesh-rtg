@@ -1,11 +1,12 @@
 #include "gfx.h"
 #define NEAR 0.08f
 
-#if !defined(SOFT) || defined(HOST)     /* the copy without FPU shares these */
+#ifndef COPY                            /* the other copies share these */
 int W, H;
 u8 *fb, *cell;
 #endif
-real fogfar = 20, shear[32], pen = 1, penw;
+real fogfar = 20, fogk = 1 / 400.f, shear[32], pen = 1, penw;
+int shearing;
 V camR, camU, camF, camE;
 #ifdef HOST
 long st_steps, st_lines, st_verts;
@@ -15,6 +16,10 @@ long st_steps, st_lines, st_verts;
 #endif
 
 static real sintab[1025], focal;
+#ifdef SOFT
+static int cax[3][3];                   /* camR, camU, camF in 2.30 */
+static real halfW, halfH, fullH;
+#endif
 #ifdef __cplusplus
 unsigned xf_sqrt0[768];
 void xf_init(void)
@@ -60,8 +65,52 @@ void camera(V eye, V at, V up, real roll, real zoom)
 	camR = add(mul(r, c), mul(u, s));
 	camU = sub(mul(u, c), mul(r, s));
 	focal = H * zoom;
+#ifdef SOFT
+	{
+		const V *a[3] = { &camR, &camU, &camF };
+		int i;
+		for (i = 0; i < 3; i++) {
+			cax[i][0] = fixs(a[i]->x, 30); cax[i][1] = fixs(a[i]->y, 30); cax[i][2] = fixs(a[i]->z, 30);
+		}
+		halfW = (real)W * .5f; halfH = (real)H * .5f; fullH = H;
+	}
+#endif
 }
 
+#ifdef SOFT
+/* d = p - eye in xfloat, then its three parts to one exponent and the dot products in integers */
+static inline int align(real v, int e) { int k = e - v.e; return !v.m || k > 31 ? 0 : v.m >> k; }
+static inline int dot30(int x, int y, int z, const int *c)    /* c in 2.30: the sum times 2^-30, over 4 */
+{
+	return (int)((long long)x * c[0] >> 32) + (int)((long long)y * c[1] >> 32) + (int)((long long)z * c[2] >> 32);
+}
+V toview(V d)
+{
+	V o;
+	int e = -999, x, y, z;
+	if (d.x.m) e = d.x.e;
+	if (d.y.m && d.y.e > e) e = d.y.e;
+	if (d.z.m && d.z.e > e) e = d.z.e;
+	x = align(d.x, e); y = align(d.y, e); z = align(d.z, e);
+	o.x = xfloat::mk(dot30(x, y, z, cax[0]), e + 2);
+	o.y = xfloat::mk(dot30(x, y, z, cax[1]), e + 2);
+	o.z = xfloat::mk(dot30(x, y, z, cax[2]), e + 2);
+	return o;
+}
+P2 proj(V p) { return projview(toview(sub(p, camE))); }
+P2 projview(V v)
+{
+	P2 o = { v.x, v.y, v.z };
+	STAT(st_verts++);
+	if (o.z > NEAR) {
+		real k = focal / o.z;
+		o.x = halfW + o.x * k;
+		o.y = halfH - o.y * k;
+		if (shearing && o.y > 0 && o.y < fullH) o.x += shear[ftoi(o.y) * 32 / H & 31];
+	}                                       /* else x, y stay in view space, for the clip */
+	return o;
+}
+#else
 P2 proj(V p)
 {
 	P2 o;
@@ -73,33 +122,22 @@ P2 proj(V p)
 		real k = focal / o.z;
 		o.x = (real)W * .5f + o.x * k;
 		o.y = (real)H * .5f - o.y * k;
-		if (o.y > 0 && o.y < H) o.x += shear[ftoi(o.y) * 32 / H & 31];
+		if (shearing && o.y > 0 && o.y < H) o.x += shear[ftoi(o.y) * 32 / H & 31];
 	}                                       /* else x, y stay in view space, for the clip */
 	return o;
 }
+#endif
 
 /* An anti-aliased line: two pixels a step share the level. The brighter pixel
    wins, so crossings stay clean and the order does not matter. */
 #define PIX(o, l) do { int l_ = l; u8 *p_ = fb_ + (o); if ((*p_ & 15) < l_) *p_ = base | l_; } while (0)
 
-/* The same for a pen wider than a pixel: a run across the line. */
-static void thick(real x0, real y0, real x1, real y1, int base, int l, real w)
+/* The same for a pen wider than a pixel: a run across the line. f: 16.16 across, o: the start along */
+static inline void thickrun(int flat, int n, long o, int f, int g, int base, int l, int wl)
 {
-	real dx = x1 - x0, dy = y1 - y0, ax = fabsr(dx), ay = fabsr(dy), k, t;
-	int flat = ax >= ay, n, f, g, wl;
-	long o, along = flat ? 1 : W, over = flat ? W : 1;
+	long along = flat ? 1 : W, over = flat ? W : 1;
 	const u8 *sh = share[l];
 	u8 *const fb_ = fb, *const cell_ = cell;
-
-	if (!flat) { t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; t = dx; dx = dy; dy = t; t = ax; ax = ay; ay = t; }
-	if (dx < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
-	wl = ftoi(w * l * (1 + .41f * ay / (ax + .01f)));       /* a run across is longer on a diagonal */
-	y0 -= (w - 1) * .5f;
-	n = ftoi(x0); o = n * along;
-	k = dx > .01f ? dy / dx : 0;
-	f = ftoi((y0 + k * (n - x0)) * 65536); g = ftoi(k * 65536);
-	n = ftoi(x1) - n;
-	STAT(st_steps += (int)((n + 1) * w));
 	do {
 		int c = l - sh[f >> 12 & 15], r = wl - c;
 		long q = o + (flat ? rowoff[f >> 16] : f >> 16);
@@ -111,8 +149,59 @@ static void thick(real x0, real y0, real x1, real y1, int base, int l, real w)
 		f += g; o += along;
 	} while (--n >= 0);
 }
+/* one pixel along x, the level shared with the pixel below */
+static inline void flatrun(int x, int n, int f, int g, int base, int l)
+{
+	const u8 *sh = share[l];
+	u8 *const fb_ = fb, *const cell_ = cell;
+	int wc = W >> 4;
+	do {
+		int a = sh[f >> 12 & 15];
+		long o = rowoff[f >> 16] + x++, c = o >> 4;
+		cell_[c] = 1; cell_[c + wc] = 1;
+		PIX(o, l - a);
+		if (a) PIX(o + W, a);
+		f += g;
+	} while (--n >= 0);
+}
+/* one pixel along y, shared with the one to the right */
+static inline void steeprun(long o, int n, int f, int g, int base, int l)
+{
+	const u8 *sh = share[l];
+	u8 *const fb_ = fb, *const cell_ = cell;
+	do {
+		int a = sh[f >> 12 & 15];
+		long q = o + (f >> 16);
+		cell_[q >> 4] = 1; cell_[(q + 1) >> 4] = 1;
+		PIX(q, l - a);
+		if (a) PIX(q + 1, a);
+		f += g; o += W;
+	} while (--n >= 0);
+}
 
+static void thick(real x0, real y0, real x1, real y1, int base, int l, real w)
+{
+	real dx = x1 - x0, dy = y1 - y0, ax = fabsr(dx), ay = fabsr(dy), k, t;
+	int flat = ax >= ay, n, f, g, wl;
+	long o, along = flat ? 1 : W;
+
+	if (!flat) { t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; t = dx; dx = dy; dy = t; t = ax; ax = ay; ay = t; }
+	if (dx < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
+	wl = ftoi(w * l * (1 + .41f * ay / (ax + .01f)));       /* a run across is longer on a diagonal */
+	y0 -= (w - 1) * .5f;
+	n = ftoi(x0); o = n * along;
+	k = dx > .01f ? dy / dx : 0;
+	f = ftoi((y0 + k * (n - x0)) * 65536); g = ftoi(k * 65536);
+	n = ftoi(x1) - n;
+	STAT(st_steps += (int)((n + 1) * w));
+	thickrun(flat, n, o, f, g, base, l, wl);
+}
+
+#ifdef LEAN                             /* the integer line2() below, and this for points far off */
+static void line2r(real x0, real y0, real x1, real y1, int hue, real lvl)
+#else
 void line2(real x0, real y0, real x1, real y1, int hue, real lvl)
+#endif
 {
 	real w = pen > 1.2f ? pen * H * (1 / 480.f) : 1, m = w > 1 ? 2 + w : 1;
 	/* a wide pen sticks out across the line, not along it */
@@ -120,13 +209,9 @@ void line2(real x0, real y0, real x1, real y1, int hue, real lvl)
 	const real nx = flat ? 1 : m, ny = flat ? m : 1, mx = W - 1 - nx, my = H - 1 - ny;
 	real dx, dy, k, t;
 	int base = hue << 4, l = ftoi(lvl), n, f, g;
-	const u8 *sh;
-	u8 *const fb_ = fb, *const cell_ = cell;
-	long o;
 
 	if (l < 1) return;
 	if (l > 15) l = 15;
-	sh = share[l];
 	if ((x0 < nx && x1 < nx) || (y0 < ny && y1 < ny) || (x0 > mx && x1 > mx) || (y0 > my && y1 > my)) return;
 #define CLIP(a0, b0, a1, b1, lim, op) \
 	if (a0 op lim) { b0 += (b1 - b0) * (lim - a0) / (a1 - a0); a0 = lim; } \
@@ -139,38 +224,98 @@ void line2(real x0, real y0, real x1, real y1, int hue, real lvl)
 	STAT(st_lines++);
 	if (w > 1) { thick(x0, y0, x1, y1, base, l, w); return; }
 	if (fabsr(dx) >= fabsr(dy)) {
-		int x, wc = W >> 4;
+		int x;
 		if (dx < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
 		x = ftoi(x0); n = ftoi(x1) - x;
 		k = dx > .01f ? dy / dx : 0;
 		f = ftoi((y0 + k * (x - x0)) * 65536); g = ftoi(k * 65536);
 		STAT(st_steps += n + 1);
-		do {
-			int a = sh[f >> 12 & 15];
-			long c;
-			o = rowoff[f >> 16] + x++;
-			c = o >> 4; cell_[c] = 1; cell_[c + wc] = 1;
-			PIX(o, l - a);
-			if (a) PIX(o + W, a);
-			f += g;
-		} while (--n >= 0);
+		flatrun(x, n, f, g, base, l);
 	} else {
+		long o;
 		if (dy < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
 		n = ftoi(y0); o = rowoff[n];
 		k = dx / dy;
 		f = ftoi((x0 + k * (n - y0)) * 65536); g = ftoi(k * 65536);
 		n = ftoi(y1) - n;
 		STAT(st_steps += n + 1);
-		do {
-			int a = sh[f >> 12 & 15];
-			long q = o + (f >> 16);
-			cell_[q >> 4] = 1; cell_[(q + 1) >> 4] = 1;
-			PIX(q, l - a);
-			if (a) PIX(q + 1, a);
-			f += g; o += W;
-		} while (--n >= 0);
+		steeprun(o, n, f, g, base, l);
 	}
 }
+
+#ifdef LEAN
+/* On a slower CPU the line is set up in 16.16 fixed point: reject, clip and slope are a few muls.l and
+   divs.l. A point 8192 pixels or more off (cut at the near plane) takes line2r(). */
+static inline int fix16(real v, int *far)
+{
+#ifdef SOFT
+	if (!v.m) return 0;
+	if (v.e > -17) { *far = 1; return 0; }  /* |v| >= 8192 */
+	v.e += 16;
+	return ftoi(v);
+#else
+	if (!(fabsr(v) < 8192)) { *far = 1; return 0; }
+	return ftoi(v * 65536);
+#endif
+}
+static inline int abs_(int a) { return a < 0 ? -a : a; }
+
+static void thicki(int x0, int y0, int x1, int y1, int base, int l, int w)
+{
+	int dx = x1 - x0, dy = y1 - y0, ax = abs_(dx), ay = abs_(dy), flat = ax >= ay, n, f, g, wl, t;
+
+	if (!flat) { t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; t = dx; dx = dy; dy = t; t = ax; ax = ay; ay = t; }
+	if (dx < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
+	wl = (mul16(w * l, 65536 + mul16(muldiv(ay, 65536, ax + 655), 26870)) + 32768) >> 16;   /* longer on a diagonal: 1 + .41 ay / ax */
+	y0 -= (w - 65536) >> 1;
+	n = (x0 + 32768) >> 16;
+	g = dx > 655 ? muldiv(dy, 65536, dx) : 0;
+	f = y0 + mul16(g, (n << 16) - x0);
+	t = ((x1 + 32768) >> 16) - n;
+	STAT(st_steps += (long)(t + 1) * w >> 16);
+	thickrun(flat, t, (long)n * (flat ? 1 : W), f, g, base, l, wl);
+}
+
+void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
+{
+	int far = 0, x0 = fix16(fx0, &far), y0 = fix16(fy0, &far), x1 = fix16(fx1, &far), y1 = fix16(fy1, &far);
+	int l = ftoi(lvl), base = hue << 4, w, m, flat, nx, ny, mx, my, dx, dy, n, f, g, t;
+
+	if (l < 1) return;
+	if (far) { line2r(fx0, fy0, fx1, fy1, hue, lvl); return; }
+	if (l > 15) l = 15;
+	w = pen > 1.2f ? fix16(pen * H * (1 / 480.f), &far) : 65536;
+	m = w > 65536 ? 2 * 65536 + w : 65536;
+	flat = abs_(x1 - x0) >= abs_(y1 - y0);
+	nx = flat ? 65536 : m; ny = flat ? m : 65536; mx = ((W - 1) << 16) - nx; my = ((H - 1) << 16) - ny;
+	if ((x0 < nx && x1 < nx) || (y0 < ny && y1 < ny) || (x0 > mx && x1 > mx) || (y0 > my && y1 > my)) return;
+#define CLIPI(a0, b0, a1, b1, lim, op) \
+	if (a0 op lim) { b0 += muldiv(b1 - b0, lim - a0, a1 - a0); a0 = lim; } \
+	else if (a1 op lim) { b1 += muldiv(b0 - b1, lim - a1, a0 - a1); a1 = lim; }
+	CLIPI(x0, y0, x1, y1, nx, <) CLIPI(x0, y0, x1, y1, mx, >)
+	if ((y0 < ny && y1 < ny) || (y0 > my && y1 > my)) return;
+	CLIPI(y0, x0, y1, x1, ny, <) CLIPI(y0, x0, y1, x1, my, >)
+
+	dx = x1 - x0; dy = y1 - y0;
+	STAT(st_lines++);
+	if (w > 65536) { thicki(x0, y0, x1, y1, base, l, w); return; }
+	if (abs_(dx) >= abs_(dy)) {
+		if (dx < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
+		t = (x0 + 32768) >> 16; n = ((x1 + 32768) >> 16) - t;
+		g = dx > 655 ? muldiv(dy, 65536, dx) : 0;
+		f = y0 + mul16(g, (t << 16) - x0);
+		STAT(st_steps += n + 1);
+		flatrun(t, n, f, g, base, l);
+	} else {
+		if (dy < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dx = -dx; dy = -dy; }
+		t = (y0 + 32768) >> 16; n = ((y1 + 32768) >> 16) - t;
+		g = dy ? muldiv(dx, 65536, dy) : 0;
+		f = x0 + mul16(g, (t << 16) - y0);
+		STAT(st_steps += n + 1);
+		steeprun(rowoff[t], n, f, g, base, l);
+	}
+}
+#endif
 
 void linep(P2 a, P2 b, int hue, real lvl)
 {
@@ -184,10 +329,14 @@ void linep(P2 a, P2 b, int hue, real lvl)
 		n->y = (real)H * .5f - (n->y + (vy - n->y) * t) * q;
 	}
 	if (z >= fogfar) return;
+#ifdef LEAN
+	lvl *= 1 - z * z * fogk;                /* a divide less; the FPU copy keeps its exact levels */
+#else
 	lvl *= 1 - z * z / (fogfar * fogfar);
+#endif
 	if (lvl > .5f) {
-		real keep = pen, w = penw * 480 / z;   /* near lines are thick */
-		if (w > pen) pen = w > 4 ? 4 : w;
+		real keep = pen, w;
+		if (penw > 0 && (w = penw * 480 / z) > pen) pen = w > 4 ? 4 : w;   /* near lines are thick */
 		line2(a.x, a.y, b.x, b.y, hue, lvl);
 		pen = keep;
 	}

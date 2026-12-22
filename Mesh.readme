@@ -3,7 +3,7 @@ Author:       Ranzbak (idea), Kloot (code, music)
 Type:         demo/misc
 Version:      1.0
 Architecture: m68k-amigaos >= 3.0.0
-Requires:     68020 or better (68040/68060 with FPU for full speed), Picasso96 or AGA
+Requires:     68020 or better (68040/68060 with FPU for full speed, 68881/68882 helps), Picasso96 or AGA
 
 MESH
 
@@ -15,9 +15,10 @@ the OpenAARS Minimig.
 
 You need:
 
-- a 68040 or 68060 with FPU; a 68020, 68030 or a CPU without FPU
-  runs it too, as a slide show (a 68030 at 28 MHz needs a few
-  seconds a frame)
+- a 68040 or 68060 with FPU; a 68020 or 68030 with a 68881/68882
+  runs its own copy (in FS-UAE a 68030 at 28 MHz with a 68882 shows
+  1.4 to 4.6 frames a second on AGA); without FPU it is a slide show
+  (0.3 to 1.8 frames a second on a 68030 at 28 MHz)
 - Kickstart 3.0 or newer
 - Picasso96 with a 640x480 mode in 8 bit, or else the AGA chipset
   (320x256)
@@ -29,9 +30,10 @@ start it from a Shell:
     Mesh [HIRES] [STATS] [FROM <pattern>] [NOFPU] [AGA] [LOOP]
 
     HIRES    1280x720 in place of 640x480
-    STATS    print the frame rate of every part at the end
+    STATS    print the frame rate of every part at the end, and where
+             the time of a frame goes
     FROM n   start at part n (0-24)
-    NOFPU    do the sums in software, as without FPU
+    NOFPU    use the engine for a CPU without FPU
     AGA      use the AGA chipset, also when Picasso96 is there
     LOOP     play it again and again, until it is ended
 

@@ -18,7 +18,7 @@ static const u8 huergb[16][3] = {
 	{ 255, 64, 208 }, { 160, 96, 255 }, { 255, 112, 32 }, { 255, 232, 48 }, { 255, 128, 168 },
 	{ 255, 24, 16 }, { 84, 104, 132 }, { 255, 255, 255 }, { 150, 154, 160 }, { 220, 224, 232 }, { 96, 190, 255 },
 };
-#if !defined(SOFT) || defined(HOST)
+#ifndef COPY
 unsigned char pal[768];
 #endif
 
@@ -321,6 +321,9 @@ static void fly(void)
 	/* the kick punches the lens */
 	camera(e, at, up, r + wob * .05f * sn(T * 23), 1.0f + .035f * eKick * ss(4.8f, 5, R));
 	fogfar = 20 + alt * 3.2f;
+#ifdef LEAN
+	fogk = 1 / (fogfar * fogfar);               /* for linep() */
+#endif
 }
 /* 0: behind the Earth, 1: in sight; the ground fades out towards the horizon */
 static real vis(V p)
@@ -333,6 +336,12 @@ static real vis(V p)
 	return cl(4 * (d - gLim) / (RE - gLim));
 }
 
+/* the same for a point on the sphere: the cone test of vis() never holds there */
+static real viss(V p)
+{
+	if (alt < 30) return 1;
+	return cl(4 * (dot(sub(p, GC), gE) - gLim) / (RE - gLim));
+}
 /* --------------------------------------------------------------- the pieces */
 static void poly(const real (*c)[2], int n, int hue, real lvl)
 {
@@ -344,6 +353,13 @@ static void poly(const real (*c)[2], int n, int hue, real lvl)
 	}
 }
 
+/* LOWDETAIL (off; for a look first): without FPU fewer link segments, every second point of the Europe
+   and world maps, every second line of the 5 and 15 degree grids, half the stars */
+#if defined(SOFT) && defined(LOWDETAIL)
+#define LOD 1
+#else
+#define LOD 0
+#endif
 static V mapnl[NL_POINTS], mapeu[EUROPE_POINTS], mapwo[WORLD_POINTS];
 static void mapinit(const short *m, V *v)
 {
@@ -358,7 +374,8 @@ static void outline(const short *m, const V *v, int hue, real lvl)
 	if (lvl <= 0) return;
 	for (; (n = *m); m += 1 + 2 * n)
 		for (i = 0; i < n; i++, v++, a = b, f = g) {
-			g = vis(*v); if (g > 0) b = proj(wobble(*v)); else b = a;
+			if (LOD && m != map_nl && (i & 1) && i + 1 < n) { b = a; g = f; continue; }
+			g = viss(*v); if (g > 0) b = proj(wobble(*v)); else b = a;
 			if (i && f > 0 && g > 0) linep(a, b, hue, lvl * (f < g ? f : g));
 		}
 }
@@ -374,16 +391,19 @@ static void graticule(int step, int lon, int ni, int lat, int nj, real lvl)
 	for (i = 0; i < ni; i++) for (j = 0; j < nj; j++) {
 		V p;
 		if (!j) { so = sind((real)(lon + i * step) - 4.31f); co = sind((real)(lon + i * step) + 85.69f); }
+		int oi = LOD && step > 1 && ((lon / step + i) & 1), oj = LOD && step > 1 && ((lat / step + j) & 1);   /* odd lines: left out */
+		if (oi && oj) { f[i][j] = 0; continue; }
 		p = add(GC, turn(so, co, s[j], c[j]));
-		f[i][j] = vis(p);
+		f[i][j] = viss(p);
 		if (f[i][j] <= 0) continue;
 		q[i][j] = proj(wobble(p));
-		if (i && f[i - 1][j] > 0) linep(q[i - 1][j], q[i][j], LAND, lvl * f[i][j]);
-		if (j && f[i][j - 1] > 0) linep(q[i][j - 1], q[i][j], LAND, lvl * f[i][j]);
+		if (i && f[i - 1][j] > 0 && !oj) linep(q[i - 1][j], q[i][j], LAND, lvl * f[i][j]);
+		if (j && f[i][j - 1] > 0 && !oi) linep(q[i][j - 1], q[i][j], LAND, lvl * f[i][j]);
 	}
 }
 #define NSTAR 260
 static V star[NSTAR];
+static real rim[65][2], wav[41][2], rng[29][2];   /* cosine and sine of the fixed angles in space(), wave(), ring() */
 /* the edge of the Earth, a glow of air around it, and the stars behind */
 static void space(real lvl)
 {
@@ -397,12 +417,12 @@ static void space(real lvl)
 		c = add(GC, mul(gE, gLim)); r = (gEl - gLim) * gTan * (k ? 1.025f + .02f * eKick : 1);
 		pen = k ? 1 : 2 + 1.5f * eKick;
 		for (i = 0; i <= 64; i++, a = b) {
-			b = proj(add(c, add(mul(x, r * sind((real)i * 5.625f + 90)), mul(y, r * sind((real)i * 5.625f)))));
+			b = proj(add(c, add(mul(x, r * rim[i][0]), mul(y, r * rim[i][1]))));
 			if (i) linep(a, b, k ? TEAL : BLUE, lvl * (k ? 5 : 13));
 		}
 	}
 	pen = 1;
-	for (i = 0; i < NSTAR; i++) {
+	for (i = 0; i < (LOD ? NSTAR / 2 : NSTAR); i++) {
 		V s = star[i];
 		real d = dot(s, gE) * gEl;
 		if (dot(s, camF) < .5f || (d < 0 && gEl * gEl - d * d < RE * RE)) continue;
@@ -419,16 +439,17 @@ static void lights(real lvl)
 {
 	static P2 q[ND];
 	static real f[ND];
-	int i, k;
+	int i, k, beat;
 	if (lvl <= 0) return;
+	beat = (int)(T * 125 / 60.f) * 7;               /* once: a float to int cast sets the FPCR on a 68040 */
 	for (i = 0; i < ND; i++) {
 		real dl = (real)map_dots[i][0] * .01f + 8, on, a, z;
 		if (dl > 0) dl -= 360;                  /* they join as the Earth turns: westward */
 		on = 16.45f + dl * (-1.95f / 360) + hash(i) * .25f;
-		a = R - on; f[i] = a > 0 ? vis(dotp[i]) : 0;
+		a = R - on; f[i] = a > 0 ? viss(dotp[i]) : 0;
 		if (f[i] <= 0) continue;
 		q[i] = proj(dotp[i]);
-		z = (real)H / 480.f * (1.7f + eKick * 2.2f * hash(i + (int)(T * 125 / 60.f) * 7) + (a < .1f ? (.1f - a) * 50 : 0));
+		z = (real)H / 480.f * (1.7f + eKick * 2.2f * hash(i + beat) + (a < .1f ? (.1f - a) * 50 : 0));
 		pen = 2.2f; line2(q[i].x - z, q[i].y, q[i].x + z, q[i].y, i % 11 + 1, lvl * 14 * f[i]); pen = 1;
 	}
 	for (i = 0; i < ND; i++) for (k = 0; k < 2; k++) {
@@ -725,6 +746,7 @@ static void place(void)
 		k = (c == 3 ? .020f : .024f) * len(sub(m, camE));       /* far away they keep a size on the screen */
 		nsz[i] = (k > .28f ? k : .28f) * (1 + .4f * gHeart);
 
+		if (nfade[i] <= 0 || (i && P < 2.6f)) { ntip[i] = m; continue; }    /* not drawn: no pose */
 		/* the pose: it sways, rocks and hops; the links hang on the tip of its antenna */
 		a = .35f * sn(T * 1.3f + i * 2) * (i ? 1 : 1 - .8f * sad) + conf * .5f * sn(T * 11 + i);
 		b = conf * .25f * sn(T * 8 + i * 3) + njoy[i] * .12f * sn(T * 6.545f + i);
@@ -756,7 +778,12 @@ static void heartlet(real x, real y, real r, int hue, real lvl)
 }
 
 static int nn;
+#ifdef SOFT                                     /* the pose in the camera's frame, from node(): a corner is 9 multiplies */
+static V nvo, nvr, nvu, nvf;
+static P2 npt(real x, real y, real z) { return projview(add(add(nvo, mul(nvr, x)), add(mul(nvu, y), mul(nvf, z)))); }
+#else
 static P2 npt(real x, real y, real z) { return proj(part(nn, x, y, z)); }
+#endif
 static void node(int i, real lvl)
 {
 	real dist = len(sub(npos[i], camE)), s, px, awake = ss(-.02f, .03f, nage[i]);
@@ -766,6 +793,9 @@ static void node(int i, real lvl)
 
 	if (dist > fogfar * .95f || lvl <= .02f) return;
 	nn = i;
+#ifdef SOFT
+	nvo = toview(sub(pose[i].o, camE)); nvr = toview(pose[i].r); nvu = toview(pose[i].u); nvf = toview(pose[i].f);
+#endif
 	s = nsz[i];
 	px = s * H / dist;                      /* its half size on the screen */
 	/* the face: sad and alone, glad with friends, lost in the confusion */
@@ -968,7 +998,7 @@ static void crowd(const FIG *a, int n, real lvl, int map, real dx)
 	for (; n--; a++) {
 		V p = surf(a->lon, a->lat);
 		int w = a->what, still = w >= PYRAMIDS && w < CHRIST;
-		real l = lvl * 14 * vis(p), b = still ? 0 : (w == CHRIST ? .2f : .09f) * sn(T * 6.545f + a->lon), c = cs(b), k = sn(b);
+		real l = lvl * 14 * viss(p), b = still ? 0 : (w == CHRIST ? .2f : .09f) * sn(T * 6.545f + a->lon), c = cs(b), k = sn(b);
 		real up = still ? 0 : hop((int)a->lon) * (w == KANGAROO ? 7 : 1.5f), z;
 		P2 q;
 		if (l < 1) continue;
@@ -1077,14 +1107,20 @@ static void rocket(real lvl)
 
 /* ------------------------------------------------------------ links and pings */
 static real gRound;                            /* 1: the link follows the curve of the Earth */
+#ifdef LEAN
+static real gRa, gRb;                          /* the radii of the link's two ends, from links() */
+#define RADII real ra = gRa, r = len(q), rb = gRb
+#else                                           /* the same here keeps the FPU copy's frames as they were */
+#define RADII real ra = len(sub(a, GC)), r = len(q), rb = len(sub(b, GC))
+#endif
 static V arc(V a, V b, real t, real h)
 {
 	V p = mix(a, b, t);
 	h *= 4 * t * (1 - t);
 	if (gRound > 0) {
 		V q = sub(p, GC);
-		real ra = len(sub(a, GC)), r = len(q);
-		q = add(GC, mul(q, (ra + (len(sub(b, GC)) - ra) * t + h) / r));
+		RADII;
+		q = add(GC, mul(q, (ra + (rb - ra) * t + h) / r));
 		return mix(p, q, gRound);
 	}
 	p.y += h;
@@ -1094,7 +1130,7 @@ static void links(void)
 {
 	int i, j;
 	for (i = 0; i < NL; i++) {
-		int na = L[i].a, nb = L[i].b, ca = circle(na), cb = circle(nb), c = ca > cb ? ca : cb, n = c == 3 ? 14 : 8;
+		int na = L[i].a, nb = L[i].b, ca = circle(na), cb = circle(nb), c = ca > cb ? ca : cb, n = c == 3 ? (LOD ? 8 : 14) : LOD ? 5 : 8;
 		real cut = c == 3 ? 99 : 12.12f + .6f * hash(i + 30), g, h, l = 10, zz, f, f0, f1;
 		int ha = N[na].hue, hb = N[nb].hue, bad = c < 3 && R > 12 && R < cut;
 		V a = ntip[na], b = ntip[nb];
@@ -1110,6 +1146,9 @@ static void links(void)
 		h = len(sub(b, a)); zz = len(sub(mix(a, b, .5f), camE));
 		if (zz - h * .5f > fogfar) continue;
 		gRound = c ? 1 - gHeart : 0;
+#ifdef LEAN
+		if (gRound > 0) { gRa = len(sub(a, GC)); gRb = len(sub(b, GC)); }
+#endif
 		h *= c == 3 ? .16f : .22f;
 		l = (l + 5 * eKick) * f;
 		pen = 1.5f + 1.2f * eKick * f; penw = c ? 0 : .03f;     /* the beat runs through the wires */
@@ -1143,8 +1182,7 @@ static void ring(V c, real r, real tilt, int hue, real lvl)
 	P2 a = { 0, 0, 0 }, b;
 	int j;
 	for (j = 0; j <= 28; j++, a = b) {
-		real k = (real)j * .2244f;
-		b = proj(add(c, v3(r * cs(k), tilt * r * (sn(k) + 1) * .5f + .02f, r * sn(k))));
+		b = proj(add(c, v3(r * rng[j][0], tilt * r * (rng[j][1] + 1) * .5f + .02f, r * rng[j][1])));
 		if (j) linep(a, b, hue, lvl);
 	}
 }
@@ -1155,8 +1193,8 @@ static void wave(int i, real r, int hue, real lvl)    /* a ring over the curve o
 	P2 a = { 0, 0, 0 }, b;
 	int j;
 	for (j = 0; j <= 40; j++, a = b, f = g) {
-		p = add(GC, add(mul(u, c), add(mul(x, s * sind(j * 9 + 90)), mul(y, s * sind(j * 9)))));
-		g = vis(p); b = proj(p);
+		p = add(GC, add(mul(u, c), add(mul(x, s * wav[j][0]), mul(y, s * wav[j][1]))));
+		g = viss(p); b = proj(p);
 		if (j && f > 0 && g > 0) linep(a, b, hue, lvl * (f < g ? f : g));
 	}
 }
@@ -1269,6 +1307,11 @@ static void palette(void)
 {
 	real fade = ss(-.02f, .10f, P) * (1 - ss(17.92f, 17.995f, P));
 	int h, l, c;
+#ifdef SOFT          /* one real per hue and channel, the 16 levels in 16.16 integers: a level may differ by one */
+	static int ramp[16];
+	int f16 = fixs(fade, 16);
+	if (!ramp[15]) for (l = 0; l < 16; l++) ramp[l] = fixs(.4f * ((real)l / 14.f) + .6f * sqrtr((real)l / 14.f), 16);
+#endif
 
 	for (h = 0; h < 16; h++) {
 		real g = 1, w, grey = (real)(huergb[h][0] * 2 + huergb[h][1] * 3 + huergb[h][2]) / 6.f, s = h == RED || h == TEAR ? 1 : sat;
@@ -1277,6 +1320,16 @@ static void palette(void)
 		else if (h == SEA) g = .8f + .3f * eSnare;
 		else if (h != TEXT) g = .85f + .3f * eKick;
 		if (h != AMBER && h != TEXT && h != TEAR) g *= 1 - .6f * sad;   /* the world goes dark */
+#ifdef SOFT
+		(void)w;
+		for (c = 0; c < 3; c++) {
+			int b = fixs((grey + (huergb[h][c] - grey) * s) * g * fade, 16);
+			for (l = 0; l < 16; l++) {
+				int v = mul16(b, ramp[l]) + (l > 12 && h != RED ? (l - 12) * 18 * f16 : 0);
+				pal[(h * 16 + l) * 3 + c] = v > 255 << 16 ? 255 : (v + 32768) >> 16;
+			}
+		}
+#else
 		for (l = 0; l < 16; l++) for (c = 0; c < 3; c++) {
 			real ramp = .4f * ((real)l / 14.f) + .6f * sqrtr((real)l / 14.f);      /* half covered looks half lit */
 			real v = (grey + (huergb[h][c] - grey) * s) * ramp * g;
@@ -1284,6 +1337,7 @@ static void palette(void)
 			v = (v + w) * fade;
 			pal[(h * 16 + l) * 3 + c] = v > 255 ? 255 : ftoi(v);
 		}
+#endif
 	}
 }
 
@@ -1313,6 +1367,9 @@ void scene_init(void)
 		real an = hash(i) * 360, h = hash(i + 200) * 2 - 1, q = sqrtr(1 - h * h);
 		star[i] = v3(q * sind(an + 90), h, q * sind(an));
 	}
+	for (i = 0; i <= 64; i++) { rim[i][0] = sind((real)i * 5.625f + 90); rim[i][1] = sind((real)i * 5.625f); }
+	for (i = 0; i <= 40; i++) { wav[i][0] = sind((real)(i * 9 + 90)); wav[i][1] = sind((real)(i * 9)); }
+	for (i = 0; i <= 28; i++) { rng[i][0] = cs((real)i * .2244f); rng[i][1] = sn((real)i * .2244f); }
 	for (i = 0; i < ND; i++) dotp[i] = surf((real)map_dots[i][0] * .01f, (real)map_dots[i][1] * .01f);
 	for (i = 0; i < ND; i++) for (k = 0; k < 2; k++) {
 		real best = 1e9f;
@@ -1340,6 +1397,7 @@ void scene_draw(long ticks)
 	conf = win(9.0f, 10.3f, .35f, P);
 	wob = conf * (.35f + eKick);
 	sat = 1 - .92f * ss(9.15f, 9.9f, P) * (1 - ss(10.62f, 11.9f, P));
+	shearing = conf > .2f;
 	for (i = 0; i < 32; i++)
 		shear[i] = conf > .2f && hash(i + (int)(ticks / 5) * 3) > .72f ? (hash(i + (int)(ticks / 5)) - .5f) * W * .10f * conf : 0;
 	gBeach = R > 19.5f;
@@ -1396,8 +1454,10 @@ void scene_draw(long ticks)
 	links();
 	pings();
 	for (i = 0; i < NN; i++) {
-		real v = vis(npos[i]) * (i ? 1 - alone : 1);
+		real v;
 		if (i && P < 2.6f) break;
+		if (nfade[i] <= 0 && !(lfade[i] > 0 && nage[i] > 0)) continue;     /* nothing to draw */
+		v = vis(npos[i]) * (i ? 1 - alone : 1);
 		if (gHeart > .3f && (!i || circle(i) == 3)) v = 1;
 		if (lfade[i] > nfade[i] && nage[i] > 0) {       /* from afar: a light */
 			P2 q = proj(npos[i]);

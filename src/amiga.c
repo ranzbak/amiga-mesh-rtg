@@ -15,11 +15,14 @@
 #include <proto/intuition.h>
 #include <proto/graphics.h>
 #include <proto/cia.h>
+#include <devices/timer.h>
+#include <proto/timer.h>
 #include "gfx.h"
 #include "player.h"
 #include "scene.h"
 #include "c2p.h"
 void soft_gfx_init(void), soft_scene_init(void), soft_scene_draw(long);   /* built without FPU */
+void f881_gfx_init(void), f881_scene_init(void), f881_scene_draw(long);   /* built for a 68881/68882 */
 
 #define custom ((volatile struct Custom *)0xdff000)
 #define ciaa   ((volatile struct CIA *)0xbfe001)
@@ -30,6 +33,8 @@ struct DosLibrary *DOSBase;
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 static struct Library *P96Base;
+struct Device *TimerBase;                       /* STATS only: the E clock for the phase times */
+static struct timerequest treq;
 
 __attribute__((used)) static const char ver[] = "$VER: Mesh 1.0 (21.12.2026)";
 
@@ -162,9 +167,12 @@ static u8 *was[3];                              /* AGA: a 32 pixel block of this
 
 static void palette(void)
 {
+	static u8 last[768];                    /* what the screen has */
 	int i;
+	for (i = 0; i < 768 && pal[i] == last[i]; i++) ;
+	if (i == 768) return;
 	lut[0] = 256L << 16;
-	for (i = 0; i < 768; i++) lut[1 + i] = pal[i] * 0x01010101UL;
+	for (i = 0; i < 768; i++) lut[1 + i] = (last[i] = pal[i]) * 0x01010101UL;
 	LoadRGB32(&scr->ViewPort, lut);
 }
 
@@ -216,6 +224,16 @@ static void planar(struct BitMap *bm, u8 *w)
 	}
 }
 
+/* STATS: E clock ticks spent in scene, copy, palette and show; 0 without timer.device */
+static ULONG ph[5];
+static ULONG eclock(void)
+{
+	struct EClockVal v;
+	if (!TimerBase) return 0;
+	ph[4] = ReadEClock(&v);                 /* ticks a second */
+	return v.ev_lo;
+}
+
 static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop)
 {
 	static struct RastPort rp;
@@ -223,12 +241,15 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	struct TagItem mt[] = {
 		{ TAG_P96(3), 0 }, { TAG_P96(4), 0 }, { TAG_P96(5), 8 },        /* width, height, depth */
 		{ TAG_P96(1), 1UL << 1 }, { TAG_DONE, 0 } };                    /* RGBFB_CLUT only */
-	ULONG id = INVALID_ID, smp;
+	ULONG id = INVALID_ID, smp, t0, t1;
 	long last = -1, now = 0, drawn = 0, i;
 	int b = 0;
 
-	/* the FPU copy is 68040 code: a 68881 or 68882 lacks fsadd and friends */
-	int fpu = !nofpu && (SysBase->AttnFlags & (AFF_68040 | AFF_FPU40)) == (AFF_68040 | AFF_FPU40);
+	/* the FPU copy is 68040 code: a 68881 or 68882 lacks fsadd and friends. Their own copy has fintrz,
+	   which a 68040 or 68060 must not run. 1: 68040 copy, 2: 68881 copy, 0: without FPU */
+	UWORD af = SysBase->AttnFlags;
+	int fpu = nofpu ? 0 : (af & (AFF_68040 | AFF_FPU40)) == (AFF_68040 | AFF_FPU40) ? 1 :
+		  af & AFF_68881 && !(af & (AFF_68040 | 1 << 7)) ? 2 : 0;      /* bit 7: AFF_68060 */
 
 	if (!(SysBase->AttnFlags & AFF_68020)) return "Mesh needs a 68020 or better.";
 	W = hires ? 1280 : 640; H = hires ? 720 : 480;
@@ -250,7 +271,9 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	    !(cell = AllocVec((long)W * H / 16, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
 	fb = (u8 *)(((ULONG)fbmem + 15) & ~15UL);
 	blank = AllocVec(12, MEMF_CHIP | MEMF_CLEAR);
-	if (fpu) { gfx_init(); scene_init(); } else { soft_gfx_init(); soft_scene_init(); }
+	if (fpu == 1) { gfx_init(); scene_init(); }
+	else if (fpu) { f881_gfx_init(); f881_scene_init(); }
+	else { soft_gfx_init(); soft_scene_init(); }
 
 	lut[0] = 256L << 16;
 	scr = OpenScreenTags(NULL, SA_DisplayID, id, SA_Width, W, SA_Height, H, SA_Depth, 8, SA_Type, CUSTOMSCREEN,
@@ -277,6 +300,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	tickmask = 1UL << i;
 	SetTaskPri(me, 5);
 	if (!music_start()) return "Both CIA-B timers are in use.";
+	if (stats && !OpenDevice((STRPTR)TIMERNAME, UNIT_ECLOCK, &treq.tr_node, 0)) TimerBase = treq.tr_node.io_Device;
 
 	for (;;) {
 		struct IntuiMessage *m;
@@ -297,14 +321,19 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		}
 		last = now;
 		b = b == 2 ? 0 : b + 1;                 /* the card cleared this one a frame ago */
-		if (fpu) scene_draw(now); else soft_scene_draw(now);
+		t0 = eclock();
+		if (fpu == 1) scene_draw(now); else if (fpu) f881_scene_draw(now); else soft_scene_draw(now);
+		t1 = eclock(); ph[0] += t1 - t0; t0 = t1;
 		if (aga) planar(sb[b]->sb_BitMap, was[b]); else blit(sb[b]->sb_BitMap);
+		t1 = eclock(); ph[1] += t1 - t0; t0 = t1;
 		palette();
+		t1 = eclock(); ph[2] += t1 - t0; t0 = t1;
 		while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
 		if (!aga) {
 			rp.BitMap = sb[b == 2 ? 0 : b + 1]->sb_BitMap;
 			RectFill(&rp, 0, 0, W - 1, H - 1);
 		}
+		ph[3] += eclock() - t0;
 		frames[now / PATTERN_TICKS]++; drawn++;
 	}
 	music_stop();
@@ -317,7 +346,12 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		}
 		a[0] = drawn; a[1] = last + 1 - from * PATTERN_TICKS;
 		VPrintf((STRPTR)"%ld frames in %ld ticks of 20 ms\n", a);
-		if (!fpu) PutStr((STRPTR)"without FPU\n");
+		PutStr((STRPTR)(fpu == 1 ? "68040 FPU\n" : fpu ? "68881/68882 FPU\n" : "without FPU\n"));
+		if (TimerBase) {                        /* ms a frame */
+			ULONG k = ph[4] / 1000 * drawn;
+			for (i = 0; i < 4; i++) a[i] = ph[i] / k;
+			VPrintf((STRPTR)"ms a frame: scene %ld, to the screen %ld, palette %ld, show and clear %ld\n", a);
+		}
 	}
 	return 0;
 }
@@ -336,6 +370,7 @@ static void cleanup(void)
 	if (cell) FreeVec(cell);
 	if (fbmem) FreeVec(fbmem);
 	if (P96Base) CloseLibrary(P96Base);
+	if (TimerBase) CloseDevice(&treq.tr_node);
 }
 
 int go(void)

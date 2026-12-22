@@ -3,8 +3,8 @@
 [![build](https://github.com/ranzbak/amiga-mesh-rtg/actions/workflows/build.yml/badge.svg)](https://github.com/ranzbak/amiga-mesh-rtg/actions/workflows/build.yml)
 
 A three minute wireframe demo for the Amiga with a 68040 or 68060 and a
-Picasso96 graphics card, made for the OpenAARS Minimig. A 68020 or 68030 without
-FPU and a plain AGA Amiga work too, slower.
+Picasso96 graphics card, made for the OpenAARS Minimig. A 68020 or 68030, with
+or without a 68881/68882, and a plain AGA Amiga work too, slower.
 
 ![Six moments from the demo: the first friend, the Netherlands, Europe, alone, the globe, everyone together](docs/screenshot.png)
 
@@ -26,7 +26,7 @@ Idea: Ranzbak. Code and music: Kloot.
 
 | part | needed |
 |---|---|
-| CPU | 68040 or 68060 with FPU; without one (or on a 68020/68030) Mesh does its sums in software and runs as a slide show: a 68030 at 28 MHz needs a few seconds a frame |
+| CPU | 68040 or 68060 with FPU. A 68020 or 68030 with a 68881/68882 has its own copy of the engine: in FS-UAE a 68030 at 28 MHz with a 68882 shows 1.4 to 4.6 frames a second on AGA. Without FPU Mesh does its sums in integers and runs as a slide show: 0.3 to 1.8 frames a second on a 68030 at 28 MHz |
 | Graphics | a card or core with Picasso96, and a 640x480 mode in 8 bit (1280x720 for `HIRES`); without one, the AGA chipset at 320x256 (320x200 on NTSC) |
 | Chip RAM | 280 KB free, for the music |
 | Kickstart | 3.0 or newer |
@@ -50,9 +50,9 @@ ESC, F10, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 |---|---|
 | (none) | 640x480, 8 bit |
 | `HIRES` | 1280x720, 8 bit |
-| `STATS` | print the frame rate of every pattern at the end |
+| `STATS` | print the frame rate of every pattern at the end, the engine, and the milliseconds a frame spends in the scene, the copy to the screen, the palette and the page flip |
 | `FROM n` | start at pattern n (0-24; a pattern is 7.68 s) |
-| `NOFPU` | do the sums in software, as on a CPU without FPU |
+| `NOFPU` | use the engine for a CPU without FPU |
 | `AGA` | use the AGA chipset, also when Picasso96 is there |
 | `LOOP` | play the demo again and again, until it is ended |
 

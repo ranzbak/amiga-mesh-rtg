@@ -18,16 +18,24 @@ Mesh: build/mesh.elf
 
 FPU     = -m68040 -mhard-float
 SOFT    = -m68020 -msoft-float -DSOFT
+F881    = -m68030 -m68881 -DF881
 XX      = -x c++ -std=gnu++20 -fno-exceptions -fno-rtti -Wno-extra
 
-build/mesh.elf: $(SRC) $(HDR) music/mesh.mod build/soft.o | build
-	$(CROSS)gcc $(FLAGS) $(FPU) $(M68K) -g -flto -flto-partition=one -fwhole-program -Wl,--emit-relocs,-Ttext=0,-Map=build/mesh.map $(SRC) build/soft.o -o $@
+build/mesh.elf: $(SRC) $(HDR) music/mesh.mod build/soft.o build/f881.o | build
+	$(CROSS)gcc $(FLAGS) $(FPU) $(M68K) -g -flto -flto-partition=one -fwhole-program -Wl,--emit-relocs,-Ttext=0,-Map=build/mesh.map $(SRC) build/soft.o build/f881.o -o $@
+
+# the scene for a 68030 or 68020 with a 68881/68882: no fsadd and friends there, and its fintrz traps on a 68040
+build/f881.o: build/f881-gfx.o build/f881-scene.o
+	$(CROSS)gcc $(FLAGS) $(F881) $(M68K) -g -flto-partition=one -fwhole-program -r -flinker-output=nolto-rel $^ -o $@
+	@! $(CROSS)objdump -t $@ | grep -E '\*UND\*.* __' || { echo "$@ calls the runtime library"; rm $@; false; }
 
 # the scene once more, for a CPU without FPU: as C++ with xfloat for float (src/xfloat.h); only the
 # ENTRY functions stay global, and it may call nothing from a runtime library: there is none
 build/soft.o: build/soft-gfx.o build/soft-scene.o
 	$(CROSS)gcc $(FLAGS) $(SOFT) $(M68K) -g -flto-partition=one -fwhole-program -r -flinker-output=nolto-rel $^ -o $@
 	@! $(CROSS)objdump -t $@ | grep -E '\*UND\*.* __' || { echo "$@ calls the runtime library"; rm $@; false; }
+build/f881-%.o: src/%.c $(HDR) | build
+	$(CROSS)gcc $(FLAGS) $(F881) $(M68K) -g -flto -c $< -o $@
 build/soft-%.o: src/%.c $(HDR) | build
 	$(CROSS)gcc $(FLAGS) $(SOFT) $(XX) $(filter-out -Wno-pointer-sign,$(M68K)) -g -flto -c $< -o $@
 

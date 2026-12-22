@@ -10,7 +10,11 @@ static inline void c2p32(unsigned int *d)  /* unsigned int: 32 bits on the 68k a
 	int i;
 	for (i = 0; i < 4; i++) C2P_MERGE(d[i | 4], d[i], 16, 0x0000ffffU)
 	for (i = 0; i < 4; i++) C2P_MERGE(d[i | 4], d[i], 2, 0x33333333U)
-	for (i = 0; i < 8; i += i & 1 ? 3 : 1) C2P_MERGE(d[i | 2], d[i], 8, 0x00ff00ffU)    /* 0 1 4 5 */
-	for (i = 0; i < 8; i += i & 1 ? 3 : 1) C2P_MERGE(d[i | 2], d[i], 1, 0x55555555U)
+	for (i = 0; i < 8; i += 4) {            /* written out: GCC keeps d[] in registers then */
+		C2P_MERGE(d[i | 2], d[i], 8, 0x00ff00ffU) C2P_MERGE(d[i | 3], d[i | 1], 8, 0x00ff00ffU)
+	}
+	for (i = 0; i < 8; i += 4) {
+		C2P_MERGE(d[i | 2], d[i], 1, 0x55555555U) C2P_MERGE(d[i | 3], d[i | 1], 1, 0x55555555U)
+	}
 	for (i = 0; i < 8; i += 2) C2P_MERGE(d[i | 1], d[i], 4, 0x0f0f0f0fU)
 }
