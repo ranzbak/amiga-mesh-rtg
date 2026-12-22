@@ -85,6 +85,7 @@ real sn(real a), cs(real a);
 void  camera(V eye, V at, V up, real roll, real zoom);
 P2    proj(V p);
 #ifdef SOFT
+void  camera_pre(const int *eye, const short *ax, real roll, real zoom);     /* pre.h's PreCam */
 V     toview(V d);                         /* a direction in the camera's frame: x right, y up, z ahead */
 P2    projview(V v);                       /* a point in that frame to the screen */
 #endif

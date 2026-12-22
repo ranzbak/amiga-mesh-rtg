@@ -31,13 +31,24 @@ build/f881.o: build/f881-gfx.o build/f881-scene.o
 
 # the scene once more, for a CPU without FPU: as C++ with xfloat for float (src/xfloat.h); only the
 # ENTRY functions stay global, and it may call nothing from a runtime library: there is none
-build/soft.o: build/soft-gfx.o build/soft-scene.o
+build/soft.o: build/soft-gfx.o build/soft-scene.o build/soft-pre.o
 	$(CROSS)gcc $(FLAGS) $(SOFT) $(M68K) -g -flto-partition=one -fwhole-program -r -flinker-output=nolto-rel $^ -o $@
 	@! $(CROSS)objdump -t $@ | grep -E '\*UND\*.* __' || { echo "$@ calls the runtime library"; rm $@; false; }
 build/f881-%.o: src/%.c $(HDR) | build
 	$(CROSS)gcc $(FLAGS) $(F881) $(M68K) -g -flto -c $< -o $@
 build/soft-%.o: src/%.c $(HDR) | build
 	$(CROSS)gcc $(FLAGS) $(SOFT) $(XX) $(filter-out -Wno-pointer-sign,$(M68K)) -g -flto -c $< -o $@
+build/soft-pre.o: build/pre.c $(HDR)
+	$(CROSS)gcc $(FLAGS) $(SOFT) $(XX) $(filter-out -Wno-pointer-sign,$(M68K)) -Isrc -g -flto -c $< -o $@
+
+# the tables of the copy without FPU (src/pre.h), from the float scene on the PC
+PRE     = src/gfx.c src/scene.c src/player.c
+build/precalc: tools/precalc.c $(PRE) $(HDR) | build
+	gcc -O2 -g -DHOST -DPRECALC -ffast-math -fsingle-precision-constant -Wall -Wextra tools/precalc.c $(PRE) -lm -o $@
+build/pre.c: build/precalc music/mesh.mod
+	build/precalc music/mesh.mod > $@.tmp && mv $@.tmp $@
+build/pre_test: tools/pre_test.c build/pre.c $(PRE) $(HDR)
+	gcc -O2 -g -DHOST -DPRECALC -ffast-math -fsingle-precision-constant -Wall -Wextra -Isrc tools/pre_test.c $(PRE) build/pre.c -lm -o $@
 
 src/logos.h: tools/mklogos.py $(wildcard art/*)
 	python3 $<
@@ -51,9 +62,10 @@ music/mesh.mod: music/mkmod.py
 build/host: src/host.c src/gfx.c src/scene.c src/player.c $(HDR) | build
 	gcc -O2 -g -DHOST -ffast-math -fsingle-precision-constant -Wall -Wextra $(filter %.c,$^) -lm -o $@
 # the same with the engine of the copy without FPU
-build/host_xf: src/host.c src/gfx.c src/scene.c src/player.c $(HDR) | build
+build/host_xf: src/host.c src/gfx.c src/scene.c src/player.c build/pre.c $(HDR) | build
 	g++ -O2 -g -DHOST -DSOFT $(XX) -c src/gfx.c -o build/xf-gfx.o && g++ -O2 -g -DHOST -DSOFT $(XX) -c src/scene.c -o build/xf-scene.o
-	gcc -O2 -g -DHOST -ffast-math -fsingle-precision-constant src/host.c src/player.c build/xf-gfx.o build/xf-scene.o -lm -o $@
+	g++ -O2 -g -DHOST -DSOFT $(XX) -Isrc -c build/pre.c -o build/xf-pre.o
+	gcc -O2 -g -DHOST -ffast-math -fsingle-precision-constant src/host.c src/player.c build/xf-gfx.o build/xf-scene.o build/xf-pre.o -lm -o $@
 
 # the whole demo as a film, with the music
 preview: build/mesh.mp4

@@ -18,3 +18,24 @@ Emulators: `e4` = FS-UAE A1200, 68030 28 MHz cycle exact, uaegfx (RTG) or AGA; `
 | fps | 0.5 | 0.5 | 1.1 | 1.1 | 1.1 | 0.7 | 0.6 | 0.6 | 0.7 | 0.6 | 0.5 | 0.6 | 0.9 | 0.8 |
 
   85 frames in 5361 ticks; ms a frame: scene 1154, to the screen 115, palette 5, show and clear 0.
+
+## Task 2: tables from the PC
+
+- `build/pre.c` from `tools/precalc.c` in 0.3 s; `.rodata` 214,524 bytes: camera 4,801 x 36 = 172,836
+  (eye, axes before roll, roll, lon, lat), grids 2,444 points (1 degree: 27 x 65, 5: 26 x 14, 15: 25 x 13)
+  = 29,328, maps/coast/river/dots 882 points = 10,584, stars 1,560.
+- Deviations from the plan's `PreCam`, each for a measured reason:
+  - `alt`, `fogfar`, `gE`, `gEl`, `gLim`, `gTan` follow from the eye at run time (36 instead of 62 bytes).
+  - An odd tick takes the midpoint of its two even ticks, not the one before: with the one before, 8 of 99
+    test frames differed by 90-150 % (fast camera near the ground).
+  - No `zoom` field; the kick's zoom and the wobble's roll change every tick, so the soft copy adds them
+    (with the stored spline roll, through the same sine table as `camera()`), else the roll steps of the
+    1,024-entry table made odd ticks differ by up to 42 %.
+  - `gLon` stored taken into [-180, 180).
+- `pre_test`: eye 0.44 units, axes 0.5, lon/lat 0.5/100 degree, fogfar 1e-4, map points 0.5, stars 0.5,
+  grid 0.5: all within limits. Soft frames vs float (`cmpframes.py`): median 0.26 %, worst 1.83 %
+  (Task 1: 0.46 %, 0.8 %).
+- `Mesh` 1,227,120 bytes. `Mesh BENCH NOFPU` (e4, RTG): 789/50 s (the camera was never the cost).
+- Profile of the soft copy at the bench ticks (xfloat operations, `cnt/`), the baseline for Tasks 3-5:
+  operator+ 18 %, linep 11 %, line2 8 %, projview 6 %, sind 5 %, proj 3 %, seaside 2.5 %; about
+  100,000 xfloat operations a frame outside `scene_init`.

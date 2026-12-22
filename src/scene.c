@@ -9,6 +9,9 @@
 #include "player.h"
 #include "logos.h"
 #include "map.h"
+#if defined(SOFT) || defined(PRECALC)
+#include "pre.h"
+#endif
 
 enum { GREY, AMBER, TEAL, BLUE, GREEN, MAGENTA, VIOLET, ORANGE, YELLOW, PINK, RED, SEA, TEXT, LAND, CITY, TEAR };
 enum { I_KICK = 1, I_KSOFT, I_SNARE, I_HAT, I_OHAT, I_ANVIL, I_STAT = 17 };       /* mkmod.py's order */
@@ -268,6 +271,7 @@ static real lg2(real x)
 	y = (x - 1) / (x + 1); q = y * y;
 	return n + 2.8853901f * y * (1 + q * (1 / 3.f + q * (.2f + q / 7)));
 }
+#ifndef SOFT                                    /* the copy without FPU has the camera from the PC */
 static real exp2i(real x)                     /* x >= 0 */
 {
 	int i = ftoi(x);
@@ -290,9 +294,14 @@ static void spline(const real *k, int m, int n, real t, real *o)
 		o[j - 1] = a[j] * (2 * c - 3 * q + 1) + ta * (c - 2 * q + u) + b[j] * (3 * q - 2 * c) + tb * (c - q);
 	}
 }
+#endif
 
 static V gE;                                    /* from the Earth's centre to the eye: direction, length */
 static real gEl, gLim, gTan;                   /* the horizon's plane, the shadow behind it */
+#ifndef SOFT
+#ifdef PRECALC
+real pre_roll;
+#endif
 static void fly(void)
 {
 	real o[7], g[5], r, w;
@@ -319,12 +328,37 @@ static void fly(void)
 	alt = gEl - RE; if (alt < .1f) alt = .1f;
 	gLim = RE * RE / gEl; gTan = RE / sqrtr(alt * (2 * RE + alt));
 	/* the kick punches the lens */
+#ifdef PRECALC                                  /* the table: the copy without FPU rolls and zooms per tick */
+	camera(e, at, up, 0, 1.0f); pre_roll = r;
+#else
 	camera(e, at, up, r + wob * .05f * sn(T * 23), 1.0f + .035f * eKick * ss(4.8f, 5, R));
+#endif
 	fogfar = 20 + alt * 3.2f;
 #ifdef LEAN
 	fogk = 1 / (fogfar * fogfar);               /* for linep() */
 #endif
 }
+#endif
+#ifdef SOFT
+/* the camera of the float scene from the PC's table; the horizon terms as fly() has them */
+static void flypre(long ticks)
+{
+	long t = ticks < 0 ? 0 : ticks >= DEMO_TICKS ? DEMO_TICKS : ticks;
+	const PreCam *c = &pre_cam[t >> 1], *d = c + (t & 1);     /* an odd tick: halfway to the next */
+	int eye[3] = { (c->ex + d->ex) >> 1, (c->ey + d->ey) >> 1, (c->ez + d->ez) >> 1 }, i;
+	short ax[9];
+	V e;
+	for (i = 0; i < 9; i++) ax[i] = (c->ax[i] + d->ax[i]) >> 1;
+	camera_pre(eye, ax, xfloat::mk(c->roll + d->roll, -15) + wob * .05f * sn(T * 23), 1.0f + .035f * eKick * ss(4.8f, 5, R));      /* as fly() */
+	e = camE;
+	gLon = (real)c->lon * .01f; gLat = (real)c->lat * .01f;
+	gE = sub(e, GC); gEl = len(gE); gE = mul(gE, 1 / gEl);
+	alt = gEl - RE; if (alt < .1f) alt = .1f;
+	gLim = RE * RE / gEl; gTan = RE / sqrtr(alt * (2 * RE + alt));
+	fogfar = 20 + alt * 3.2f;
+	fogk = 1 / (fogfar * fogfar);
+}
+#endif
 /* 0: behind the Earth, 1: in sight; the ground fades out towards the horizon */
 static real vis(V p)
 {
@@ -1403,7 +1437,11 @@ void scene_draw(long ticks)
 	gBeach = R > 19.5f;
 	gHeart = ss(19, 19.5f, R) * (1 - ss(20.02f, 20.16f, R));
 
+#ifdef SOFT
+	flypre(ticks);
+#else
 	fly();
+#endif
 	place();
 	nearsea = len(sub(camE, H0));
 	high = ss(3, 9, alt);
@@ -1481,3 +1519,34 @@ void scene_draw(long ticks)
 	words();
 	palette();
 }
+
+#ifdef PRECALC
+/* for tools/precalc.c and tools/pre_test.c: what the float scene has after scene_draw() */
+void pre_state(real *o)
+{
+	const V *v[4] = { &camE, &camR, &camU, &camF };
+	int i;
+	for (i = 0; i < 4; i++) { o[i * 3] = v[i]->x; o[i * 3 + 1] = v[i]->y; o[i * 3 + 2] = v[i]->z; }
+	o[12] = gLon; o[13] = gLat; o[14] = alt; o[15] = fogfar;
+}
+const V *pre_geo(int what, int *n)              /* 0..2 the maps, 3 the dots, 4 the stars, 5 the coast, 6 the river */
+{
+	static V cr[2][32];
+	int i;
+	switch (what) {
+	case 0: *n = NL_POINTS; return mapnl;
+	case 1: *n = EUROPE_POINTS; return mapeu;
+	case 2: *n = WORLD_POINTS; return mapwo;
+	case 3: *n = ND; return dotp;
+	case 4: *n = NSTAR; return star;
+	case 5: *n = sizeof coast / sizeof *coast;
+		for (i = 0; i < *n; i++) cr[0][i] = v3(LON(coast[i][0]), 0, LAT(coast[i][1]));
+		return cr[0];
+	default: *n = sizeof river / sizeof *river;
+		for (i = 0; i < *n; i++) cr[1][i] = v3(LON(river[i][0]), 0, LAT(river[i][1]));
+		return cr[1];
+	}
+}
+const u8 (*pre_dotnf(void))[2] { return dotn; }
+V pre_surf(real lon, real lat) { return surf(lon, lat); }
+#endif

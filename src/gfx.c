@@ -1,4 +1,7 @@
 #include "gfx.h"
+#ifdef SOFT
+#include "pre.h"
+#endif
 #define NEAR 0.08f
 
 #ifndef COPY                            /* the other copies share these */
@@ -16,6 +19,9 @@ long st_steps, st_lines, st_verts;
 #endif
 
 static real sintab[1025], focal;
+#ifdef PRECALC
+real pre_focal(void) { return focal; }
+#endif
 #ifdef SOFT
 static int cax[3][3];                   /* camR, camU, camF in 2.30 */
 static real halfW, halfH, fullH;
@@ -78,6 +84,21 @@ void camera(V eye, V at, V up, real roll, real zoom)
 }
 
 #ifdef SOFT
+/* the camera from the PC's table (pre.h): eye in 1/16 m, axes in 2.14; then turned by roll, as camera() */
+void camera_pre(const int *eye, const short *ax, real roll, real zoom)
+{
+	V *a[3] = { &camR, &camU, &camF }, r;
+	real c = cs(roll), s = sn(roll);
+	int i;
+	camE = v3(xfloat::mk(eye[0], 0) * (1.f / PRE_M), xfloat::mk(eye[1], 0) * (1.f / PRE_M), xfloat::mk(eye[2], 0) * (1.f / PRE_M));
+	for (i = 0; i < 3; i++) *a[i] = v3(xfloat::mk(ax[i * 3], -14), xfloat::mk(ax[i * 3 + 1], -14), xfloat::mk(ax[i * 3 + 2], -14));
+	r = camR;
+	camR = add(mul(r, c), mul(camU, s));
+	camU = sub(mul(camU, c), mul(r, s));
+	for (i = 0; i < 3; i++) { cax[i][0] = fixs(a[i]->x, 30); cax[i][1] = fixs(a[i]->y, 30); cax[i][2] = fixs(a[i]->z, 30); }
+	focal = H * zoom;
+	halfW = (real)W * .5f; halfH = (real)H * .5f; fullH = H;
+}
 /* d = p - eye in xfloat, then its three parts to one exponent and the dot products in integers */
 static inline int align(real v, int e) { int k = e - v.e; return !v.m || k > 31 ? 0 : v.m >> k; }
 static inline int dot30(int x, int y, int z, const int *c)    /* c in 2.30: the sum times 2^-30, over 4 */
