@@ -12,6 +12,53 @@ void pre_state(real *o);
 const V *pre_geo(int what, int *n);
 V pre_surf(real lon, real lat);
 real pre_focal(void);
+V pre_wobble(V p);
+real pre_viss(V p);
+#include <unistd.h>
+#include <sys/wait.h>
+#include "previs.h"
+#define NEAR 0.08f                              /* as gfx.c */
+
+/* the visible runs (a child process: every tick of 200 random slots, from a fresh start): a point of an
+   outline on screen, in front of the horizon, with a neighbour there too (so a line is drawn) must be
+   in one of its slot's runs. Only bands with the full table (the simplified ones: the frame test) */
+static int vistest(void)
+{
+	static const int (*const full[PRE_NT])[3] = { pre_map_nl, pre_map_eu, pre_map_wo, pre_coast, pre_river };
+	static char pick[DEMO_TICKS / PRE_SLOT + 1];
+	static int start[64], len[64];
+	long t, miss = 0, seen = 0;
+	int i, k, n, j;
+	real o[16];
+	srand(7);
+	for (i = 0; i < 200; i++) pick[rand() % (DEMO_TICKS / PRE_SLOT + 1)] = 1;
+	for (t = 0; t <= DEMO_TICKS; t++) {
+		long slot = t / PRE_SLOT;
+		mod_tick();
+		if (!pick[slot]) continue;
+		scene_draw(t); memset(fb, 0, W * H);
+		pre_state(o);
+		for (k = 0; k < PRE_NT; k++) {
+			const PreOl *ol = &pre_ol[k][pre_band[slot]];
+			const V *v = pre_geo(k < 3 ? k : k + 2, &n);
+			int nl = pv_lines(k, start, len);
+			if (!pv_drawn(k, o[14]) || ol->v != full[k]) continue;
+			for (j = 0; j < nl; j++) for (i = start[j]; i < start[j] + len[j]; i++) {
+				P2 q = proj(pre_wobble(v[i]));
+				int h = k >= 3 || pre_viss(v[i]) > 0, hn = (i > start[j] && (k >= 3 || pre_viss(v[i - 1]) > 0)) || (i + 1 < start[j] + len[j] && (k >= 3 || pre_viss(v[i + 1]) > 0));
+				unsigned r, in = 0;
+				if (!(q.z > NEAR && q.x >= 0 && q.x < W && q.y >= 0 && q.y < H && h && hn)) continue;
+				seen++;
+				for (r = pre_vis_at[slot * PRE_NT + k]; r < pre_vis_at[slot * PRE_NT + k + 1]; r++)
+					in |= i >= pre_vis[r].first && i < pre_vis[r].first + pre_vis[r].count;
+				if (!in) miss++;
+			}
+		}
+	}
+	printf("visible runs: %ld points on screen checked, %ld not in a run\n", seen, miss);
+	fflush(stdout);
+	return miss > 0 || seen < 1000;
+}
 
 static int bad;
 static void check(const char *what, double err, double lim)
@@ -34,6 +81,13 @@ int main(int argc, char **argv)
 	W = 64; H = 48;
 	fb = calloc(W, H); cell = calloc(W / 16, H);
 	gfx_init(); scene_init();
+	{
+		int pid = fork(), st = 1;
+		if (pid < 0) return 1;
+		if (!pid) _exit(vistest());
+		waitpid(pid, &st, 0);
+		if (st) { printf("visible runs  <-- FAILED\n"); bad = 1; }
+	}
 	for (t = 0; t <= DEMO_TICKS; t++) {
 		const PreCam *c = &pre_cam[t >> 1];
 		double e[3], r, al, wl;

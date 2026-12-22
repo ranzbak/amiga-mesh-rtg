@@ -26,5 +26,18 @@ extern const short pre_star[][3];                         /* unit 2.14 */
 typedef struct { short lon0, lat0, nlon, nlat; } PreGrid;
 extern const PreGrid pre_gdim[3];
 extern const int pre_grid1[][3], pre_grid5[][3], pre_grid15[][3];
+/* the map outlines, the coast and the river (tables 0..4: nl, europe, world, coast, river) per band of
+   camera height: band b for alt in [2^b, 2^(b+1)) km, simplified to 0.5 px at 2^b km for a 640x480 screen;
+   per slot of PRE_SLOT ticks the band (from the slot's lowest alt) and the runs of points that can be on
+   screen in it (a run: lines between its consecutive points) */
+#define PRE_SLOT 8
+#define PRE_NT 5
+#define PRE_NB 17
+typedef struct { unsigned short first, count; } PreRun;
+typedef struct { const int (*v)[3]; int n; } PreOl;
+extern const PreOl pre_ol[PRE_NT][PRE_NB];
+extern const unsigned char pre_band[DEMO_TICKS / PRE_SLOT + 1];
+extern const unsigned pre_vis_at[(DEMO_TICKS / PRE_SLOT + 1) * PRE_NT + 1];    /* slot * PRE_NT + table: its first run */
+extern const PreRun pre_vis[];
 static inline int pre_fdiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }   /* rounded down, b > 0 */
 #endif

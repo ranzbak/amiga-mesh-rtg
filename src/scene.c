@@ -439,17 +439,7 @@ static inline int vissi(const int *p)
 }
 #endif
 /* --------------------------------------------------------------- the pieces */
-#ifdef SOFT
-static void polyi(const int (*c)[3], int n, int hue, real lvl)
-{
-	P2i a = { 0, 0, 0, 0 }, b;
-	int i, l8 = fixs(lvl, 8);
-	for (i = 0; i < n; i++, a = b) {
-		b = proji(wobblei(vi(c[i])));
-		if (i) linepi(a, b, hue, l8);
-	}
-}
-#else
+#ifndef SOFT
 static void poly(const real (*c)[2], int n, int hue, real lvl)
 {
 	P2 a, b;
@@ -468,20 +458,7 @@ static void poly(const real (*c)[2], int n, int hue, real lvl)
 #else
 #define LOD 0
 #endif
-#ifdef SOFT
-static void outlinei(const short *m, const int (*v)[3], int hue, real lvl)
-{
-	P2i a = { 0, 0, 0, 0 }, b;
-	int f = 0, g, i, n, l8 = fixs(lvl, 8);
-	if (l8 <= 0) return;
-	for (; (n = *m); m += 1 + 2 * n)
-		for (i = 0; i < n; i++, v++, a = b, f = g) {
-			if (LOD && m != map_nl && (i & 1) && i + 1 < n) { b = a; g = f; continue; }
-			g = vissi(*v); if (g > 0) b = proji(wobblei(vi(*v))); else b = a;
-			if (i && f > 0 && g > 0) linepi(a, b, hue, mul16(l8, f < g ? f : g));
-		}
-}
-#else
+#ifndef SOFT
 static V mapnl[NL_POINTS], mapeu[EUROPE_POINTS], mapwo[WORLD_POINTS];
 static void mapinit(const short *m, V *v)
 {
@@ -500,6 +477,28 @@ static void outline(const short *m, const V *v, int hue, real lvl)
 			g = viss(*v); if (g > 0) b = proj(wobble(*v)); else b = a;
 			if (i && f > 0 && g > 0) linep(a, b, hue, lvl * (f < g ? f : g));
 		}
+}
+#endif
+#ifdef SOFT
+static long gTicks;                            /* scene_draw()'s tick, for the slot of the visible runs */
+/* outline table t (pre.h) in this slot's band, only its runs that can be seen; horizon: fade with vissi() */
+static void outliner(int t, int horizon, int hue, real lvl)
+{
+	long slot = gTicks / PRE_SLOT;
+	const PreOl *o = &pre_ol[t][pre_band[slot]];
+	unsigned k, e = pre_vis_at[slot * PRE_NT + t + 1];
+	int l8 = fixs(lvl, 8);
+	if (l8 <= 0 || !o->v) return;
+	for (k = pre_vis_at[slot * PRE_NT + t]; k < e; k++) {
+		const int (*v)[3] = o->v + pre_vis[k].first;
+		P2i a = { 0, 0, 0, 0 }, b;
+		int i, n = pre_vis[k].count, f = 0, g;
+		for (i = 0; i < n; i++, v++, a = b, f = g) {
+			g = horizon ? vissi(*v) : 65536;
+			if (g > 0) b = proji(wobblei(vi(*v))); else b = a;
+			if (i && f > 0 && g > 0) linepi(a, b, hue, mul16(l8, f < g ? f : g));
+		}
+	}
 }
 #endif
 /* meridians and parallels: ni x nj lines, every so many degrees */
@@ -562,6 +561,25 @@ static void space(real lvl)
 	int i, k;
 	if (lvl <= 0) return;
 	x = unit(cross(camU, gE)); y = cross(gE, x);
+#ifdef SOFT                                     /* the rim around the local origin c, in integers */
+	static int rimi[65][2], ready;
+	if (!ready) { ready = 1; for (i = 0; i <= 64; i++) { rimi[i][0] = fixs(rim[i][0], 30); rimi[i][1] = fixs(rim[i][1], 30); } }
+	lo_set(add(GC, mul(gE, gLim)));
+	for (k = 0; k < 2; k++) {
+		P2i p = { 0, 0, 0, 0 }, q;
+		int l8 = fixs(lvl * (k ? 5 : 13), 8), xr[3], yr[3];
+		r = (gEl - gLim) * gTan * (k ? 1.025f + .02f * eKick : 1);
+		xr[0] = km16(x.x * r); xr[1] = km16(x.y * r); xr[2] = km16(x.z * r);
+		yr[0] = km16(y.x * r); yr[1] = km16(y.y * r); yr[2] = km16(y.z * r);
+		pen = k ? 1 : 2 + 1.5f * eKick;
+		for (i = 0; i <= 64; i++, p = q) {
+			q = lo((mulhi(xr[0], rimi[i][0]) + mulhi(yr[0], rimi[i][1])) << 2, (mulhi(xr[1], rimi[i][0]) + mulhi(yr[1], rimi[i][1])) << 2,
+			       (mulhi(xr[2], rimi[i][0]) + mulhi(yr[2], rimi[i][1])) << 2);
+			if (i) linepi(p, q, k ? TEAL : BLUE, l8);
+		}
+	}
+	(void)a; (void)b; (void)c;
+#else
 	for (k = 0; k < 2; k++) {
 		c = add(GC, mul(gE, gLim)); r = (gEl - gLim) * gTan * (k ? 1.025f + .02f * eKick : 1);
 		pen = k ? 1 : 2 + 1.5f * eKick;
@@ -570,6 +588,7 @@ static void space(real lvl)
 			if (i) linep(a, b, k ? TEAL : BLUE, lvl * (k ? 5 : 13));
 		}
 	}
+#endif
 	pen = 1;
 #ifdef SOFT
 	{                                       /* the stars: directions in 2.14, in the camera's frame */
@@ -2035,6 +2054,7 @@ void scene_draw(long ticks)
 	gHeart = ss(19, 19.5f, R) * (1 - ss(20.02f, 20.16f, R));
 
 #ifdef SOFT
+	gTicks = ticks;
 	flypre(ticks);
 #else
 	fly();
@@ -2066,17 +2086,17 @@ void scene_draw(long ticks)
 	if (map > 0) {
 		real l = map * (1 - ss(60, 130, alt));
 #ifdef SOFT
-		penw = .045f; polyi(pre_coast, sizeof coast / sizeof *coast, GREY, 11 * l);
-		penw = .03f; polyi(pre_river, sizeof river / sizeof *river, SEA, 11 * l); penw = 0;
+		penw = .045f; outliner(3, 0, GREY, 11 * l);
+		penw = .03f; outliner(4, 0, SEA, 11 * l); penw = 0;
 #else
 		penw = .045f; poly(coast, sizeof coast / sizeof *coast, GREY, 11 * l);
 		penw = .03f; poly(river, sizeof river / sizeof *river, SEA, 11 * l); penw = 0;
 #endif
 	}
 #ifdef SOFT                                     /* the windows from the table's lon, lat: as tools/precalc.c has them */
-	pen = 1.8f; outlinei(map_nl, pre_map_nl, GREY, 12 * ss(60, 130, alt) * (1 - ss(1400, 2600, alt)));
-	pen = 1.5f; outlinei(map_europe, pre_map_eu, GREY, 11 * ss(350, 800, alt) * (1 - ss(5000, 8000, alt)));
-	outlinei(map_world, pre_map_wo, GREY, 12 * ss(4000, 7000, alt)); pen = 1;
+	pen = 1.8f; outliner(0, 1, GREY, 12 * ss(60, 130, alt) * (1 - ss(1400, 2600, alt)));
+	pen = 1.5f; outliner(1, 1, GREY, 11 * ss(350, 800, alt) * (1 - ss(5000, 8000, alt)));
+	outliner(2, 1, GREY, 12 * ss(4000, 7000, alt)); pen = 1;
 	graticulei(0, pre_fdiv(gLonI + 50, 100) - 9, 19, pre_fdiv(gLatI + 50, 100) - 6, 13, 5 * ss(40, 90, alt) * (1 - ss(700, 1300, alt)));
 	graticulei(1, pre_fdiv(gLonI + 250, 500) * 5 - 60, 25, pre_fdiv(gLatI + 250, 500) * 5 - 30, 13, 5 * ss(700, 1300, alt) * (1 - ss(4000, 7000, alt)));
 	graticulei(2, 0, 25, -90, 13, 4 * ss(4000, 7000, alt));
@@ -2196,4 +2216,6 @@ const V *pre_geo(int what, int *n)              /* 0..2 the maps, 3 the dots, 4 
 }
 const u8 (*pre_dotnf(void))[2] { return dotn; }
 V pre_surf(real lon, real lat) { return surf(lon, lat); }
+V pre_wobble(V p) { return wobble(p); }
+real pre_viss(V p) { return viss(p); }
 #endif

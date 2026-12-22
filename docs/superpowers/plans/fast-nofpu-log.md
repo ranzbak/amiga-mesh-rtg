@@ -118,3 +118,42 @@ time) and `Mesh BENCH STATS NOFPU AGA` on e4 (ms a frame at 28 MHz, 12 bench fra
 
 Found on the way: the wave phase in 16.16 overflowed past T = 100 (frames 89-98 at 6-13 %); phases are
 now taken modulo one turn first (`phase16`).
+| rim of the Earth in `space()` through `lo()` | | | space 16 -> 6 (with the runs below) |
+
+### Steps 2, 3, 3b: visible runs and the outlines per zoom band
+
+- `precalc` now runs the demo twice: the camera pass as before, and (in a child process, from a fresh
+  start: a second `mod_init` + `scene_init` in the same process does not replay the same demo, alt came
+  out at 6 km where the first pass had 128) every tick once more for the visibility.
+- Bands: `alt` in [2^b, 2^(b+1)) km, one per slot of 8 ticks (from the slot's lowest alt: the frame's own
+  alt could change band within a slot, the runs are per slot). Douglas-Peucker in world coordinates,
+  0.5 px at the band's lowest alt for 480 x 1.035 focal (640x480 and the kick zoom). **Result: nothing to
+  simplify.** The outlines are already at that resolution: of 32 bands visited, 29 keep every point; NL
+  loses 1 and 4 points (bands 10, 11), the world 1 (band 14). Those 3 bands get their own table, the rest
+  point at the full one. Test (soft copy with and without, `--limits 0.2 1`): median 0.00 %, worst 0.00 %.
+  Lines and vertices a frame (host stats at the middle of each pattern, full | simplified):
+
+  | pattern | 10 | 11 | 12 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | lines | 963/962 | 1979 | 1156 | 1222 | 1293/1292 | 1031 | 886 | 1543 | 1798/1797 | 1031 | 918 | 960 |
+  | vertices | 902/901 | 1097 | 836 | 517 | 1047/1046 | 677 | 704 | 1105 | 972/971 | 1023 | 805 | 804 |
+
+- Visible runs: per slot and outline table (nl, Europe, world, coast, river) the runs of points whose
+  lines can be on screen (10 % margin, an end behind the eye counts) with both ends in front of the
+  horizon: 9,998 runs. Grids, dots and stars have none: the grid is already a window around the
+  camera's lon/lat (at most 19 x 13 points), the dots cost 2.8 ms in all, and a star is rejected with
+  3 multiplies. `pre_test` checks every tick of 200 random slots (in a child process): 121,614 outline
+  points on screen with a drawn neighbour, 0 outside a run. (The test was written with the tables, not
+  run failing first.)
+- `Mesh BENCH STATS NOFPU AGA`: **329/50 s, 548.5 ms a frame** (outlines+grid 39 -> 33, space 16 -> 6).
+
+### Where Task 5 stops
+
+941.5 -> 548.5 ms a frame at 28 MHz (bench 564 -> 329), soft frames against float unchanged
+(median 0.00 %, worst 1.38 %). Not converted, each still worth more than 3 %: what is left of `links`
+(74 ms: per link `len`, `ss`, `hash` in xfloat, a square root per segment), `node` (57 ms: the
+xfloat mood and pose terms), `place` (with the camera, 40 ms) and the integer pipeline itself
+(`proji` + `linepi` + `line2i`, about 2,000 cycles a line: the 500 points of the integer `seaside` still
+take 40 ms). They go to Task 7, which profiles again. Without the chunky plot (72 ms, gone on AGA in
+Task 6) the CPU frame is 476 ms at 28 MHz: 267 ms at 50 MHz, 3.7 fps; the goal is 66.7 ms.
+`Mesh` 1,341,228 bytes (tables: build/pre.c 652 KB of source).
