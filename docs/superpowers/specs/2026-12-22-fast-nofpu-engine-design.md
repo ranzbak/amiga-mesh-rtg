@@ -165,12 +165,20 @@ a screen-space line (16-bit ends, layer, bit pattern) to a list for the current 
 - Distance fog becomes the map layer's 3 steps; per-line levels elsewhere become the
   layer's palette level.
 - Triple buffering: the blitter draws into one screen, clears another and the third is
-  shown. Clearing only what was drawn (row bands from the draw list), split between the
-  blitter and the CPU if the blitter's time runs out. The CPU feeds the blitter from a queue
+  shown. Clearing only what was drawn (row bands from the draw list), by the blitter
+  only: the CPU never writes the bitplanes (Paul, 2026-12-22). The CPU feeds the blitter from a queue
   (blitter-done interrupt or polling between scene steps), so the scene maths of the next
   frame runs while lines of this one are drawn.
 - Text, logos and the shear glitch go through the same draw list (the shear moves line
   ends, as now).
+- Memory (Paul, 2026-12-22: leave chip RAM bandwidth to the blitter): chip RAM holds only
+  what the blitter, copper or other DMA reads or writes: the bitplanes (line mode's C source
+  and D destination, the clear targets; the OS allocates them), copper lists, any blitter
+  source or pattern buffer if one is added (`MEMF_CHIP`), the music copy and the pointer
+  sprite. Line mode needs no chip source buffer: A and B data come from BLTADAT/BLTBDAT.
+  What only the CPU touches (draw lists, tables, the bltnode, the QBlit code's state, work
+  buffers) is `MEMF_ANY` or static data in the program's `MEMF_ANY` hunks. The chunky
+  fb/cell buffers are not used on this path: allocated only on the paths that use them.
 
 ### 5. Assembly
 
