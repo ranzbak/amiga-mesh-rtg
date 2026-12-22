@@ -54,3 +54,23 @@ Emulators: `e4` = FS-UAE A1200, 68030 28 MHz cycle exact, uaegfx (RTG) or AGA; `
 - Profile (xfloat operations a frame at the bench ticks): 73,353 (about 100,000 before). Top: operator+
   17 %, linep 13 %, line2 9 %, projview 7 %, proj 4 %, seaside 4 %, links 3 %, place 3 %.
 - `Mesh` 1,260,080 bytes.
+
+## Task 4: the draw list, no anti-aliasing
+
+- Every line of the soft copy ends in `line2i`: clipped as before, rounded to pixels, appended to `dl[dl_cur]`
+  (`src/dlist.h`); `scene_draw` plots the list into the chunky buffer (`dl_plot`, Bresenham, w runs across)
+  unless `dl_keep` is set (AGA, Task 6). The scene sets `layer` per group as the plan lists.
+- `host` writes raw 8-bit frames with `MESH_RAW=1`; `cmpframes.py --noaa`: a lit pixel (level 4+) of either
+  stream needs a pixel of the other, of any level, within 1 px (anti-aliasing shares a level over two
+  pixels, so a counterpart may be dimmer than 4; with "level 4+ on both sides" the AA float frames
+  scored a 10.8 % median against themselves without AA). Sensitivity: the float frames against
+  themselves 2 ticks later: median 3.6 %, worst 69 %.
+  - against the Task 3 (anti-aliased) soft frames: median 0.00 %, worst 0.59 %
+  - against the draw-list soft frames: **median 0.00 %, worst 1.26 %** (limits 1 %, 4 %)
+- `Mesh BENCH NOFPU` (e4 RTG): **624/50 s** (681). `Mesh` 1,257,232 bytes.
+- `Mesh STATS NOFPU` (e4 RTG, whole demo): 202 frames in 9,588 ticks; ms a frame: scene 897, to the
+  screen 51, palette 5.
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fps | 2.0 | 1.9 | 1.8 | 1.1 | 0.9 | 1.3 | 1.0 | 1.1 | 0.7 | 0.7 | 0.7 | 0.6 | 0.7 | 1.3 | 1.3 | 1.1 | 0.7 | 0.7 | 0.9 | 0.9 | 0.6 | 0.7 | 0.7 | 0.7 | 0.9 |

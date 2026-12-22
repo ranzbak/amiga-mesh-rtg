@@ -1,5 +1,5 @@
-/* The demo on the PC.  host MOD W H FROM TO STEP: PPM frames on stdout,
-   "tick lines steps verts cells" on stderr.
+/* The demo on the PC.  host MOD W H FROM TO STEP: PPM frames on stdout (with MESH_RAW set in the
+   environment: the 8 bit chunky frames, hue x 16 + level, as PGM), "tick lines steps verts cells" on stderr.
    host MOD audio: what Paula would play, 48 kHz signed 16 bit stereo. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +36,7 @@ int main(int argc, char **argv)
 {
 	static u8 mod[1 << 20], out[3 << 21];
 	FILE *f = fopen(argv[1], "rb");
-	long n, i, from, to, step;
+	long n, i, from, to, step, raw = getenv("MESH_RAW") != 0;
 
 	if (argc < 3 || !f || !mod_init(mod, fread(mod, 1, sizeof mod, f))) return 1;
 	if (!strcmp(argv[2], "audio")) { audio(); return 0; }
@@ -56,7 +56,8 @@ int main(int argc, char **argv)
 			if (fb[i] && !cell[i >> 4]) { fprintf(stderr, "unflagged pixel %ld\n", i); return 2; }
 			memcpy(out + i * 3, pal + fb[i] * 3, 3);
 		}
-		printf("P6 %d %d 255\n", W, H); fwrite(out, 3, W * H, stdout);
+		if (raw) { printf("P5 %d %d 255\n", W, H); fwrite(fb, 1, W * H, stdout); }
+		else { printf("P6 %d %d 255\n", W, H); fwrite(out, 3, W * H, stdout); }
 		fprintf(stderr, "%ld %ld %ld %ld %ld\n", n, st_lines, st_steps, st_verts, cells);
 		memset(fb, 0, W * H); memset(cell, 0, W / 16 * H);
 	}

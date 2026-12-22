@@ -612,8 +612,10 @@ static void lights(real lvl)
 		if (q[i].z <= NEARI || q[i].far) continue;      /* the light: only on the screen; its links may be cut */
 		z = (real)H / 480.f * (1.7f + eKick * 2.2f * hash(i + beat) + (a < .1f ? (.1f - a) * 50 : 0));
 		z16 = fixs(z, 16);
+		layer = LY_NODE;
 		line2i(q[i].x - z16, q[i].y, q[i].x + z16, q[i].y, i % 11 + 1, (mul16(l8 * 14, f[i]) + 128) >> 8, p16);
 	}
+	layer = LY_LINK;
 	for (i = 0; i < ND; i++) for (k = 0; k < 2; k++) {
 		int j = pre_dotn[i][k];
 		if (f[i] > 0 && f[j] > 0) linepi(q[i], q[j], TEAL, mul16(l8 * 7, f[i] < f[j] ? f[i] : f[j]));
@@ -1615,10 +1617,17 @@ void scene_draw(long ticks)
 	land = 1 - ss(20.3f, 20.55f, R); map = ss(3.0f, 4.5f, P) * land;
 	beach = 1 - ss(9, 20, nearsea);
 	pen = 1; penw = 0;
+#ifdef SOFT
+	dl_n[dl_cur] = 0;
+	layer = LY_MAP;                         /* the ground, the sea, the sky and space */
+#endif
 
 	sky((1 - high) * (P < 3.6f || (P > 9.9f && P < 11) || P > 15 ? 1 : .35f));
 	space(ss(1500, 5000, alt));
 	lights(ss(5000, 8000, alt) * (R > 16.3f));
+#ifdef SOFT
+	layer = LY_MAP;
+#endif
 	seaside(beach * ss(0, .2f, P));
 	lighthouse(beach);
 	if (map > 0) {
@@ -1667,11 +1676,20 @@ void scene_draw(long ticks)
 			real x = hash(i + ticks * 5) * W, y = hash(i * 3 + ticks * 7) * H;
 			line2(x, y, x + hash(i + 77) * W * .14f, y, GREY, 12 * conf);
 		}
+#ifdef SOFT
+	layer = LY_NODE;                        /* the figures, the nodes, the words */
+#endif
 	landmarks(); zoo(ss(5500, 8500, alt) * (1 - gHeart)); rocket(ss(5500, 8500, alt));
 	eruption(ss(5500, 8500, alt) * (1 - gHeart));
 	bigheart(ss(19.3f, 19.6f, R) * (1 - ss(20.0f, 20.08f, R)));
+#ifdef SOFT
+	layer = LY_LINK;
+#endif
 	links();
 	pings();
+#ifdef SOFT
+	layer = LY_NODE;
+#endif
 	for (i = 0; i < NN; i++) {
 		real v;
 		if (i && P < 2.6f) break;
@@ -1699,6 +1717,9 @@ void scene_draw(long ticks)
 	say(0, "HELLO WORLD?", 18.03f, 18.42f);
 	words();
 	palette();
+#ifdef SOFT
+	if (!dl_keep) dl_plot(dl[dl_cur], dl_n[dl_cur]);
+#endif
 }
 
 #ifdef PRECALC

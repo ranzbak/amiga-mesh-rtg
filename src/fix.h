@@ -2,6 +2,7 @@
    y up, as the km world of scene.c. A point is projected with the camera of camera_pre(). */
 #ifndef FIX_H
 #define FIX_H
+#include "dlist.h"
 typedef struct { int x, y, z; } Vi;             /* world, 1/16 m */
 /* x, y: screen in 16.16; z: view depth in 1/16 m. z <= NEARI: behind, and far: in front but too far off
    to the side for 16.16; both keep x, y in view space (1/16 m), for the clip */

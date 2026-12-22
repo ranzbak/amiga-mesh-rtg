@@ -29,6 +29,9 @@ static int eyei[3], sfar, shear16[32];
 int focal16;   /* the integer camera: eye in 1/16 m, focal 16.16 */
 int fogf16;
 short sini[1024];
+SHARED DLine dl[2][DL_MAX];                     /* amiga.c's blitter path reads these */
+SHARED int dl_n[2], dl_cur, dl_keep;
+int layer = LY_NODE;
 #ifdef HOST
 int st_lvl8;
 real st_lvlx;
@@ -207,6 +210,7 @@ P2 proj(V p)
 }
 #endif
 
+#ifndef SOFT                            /* the copy without FPU: a draw list (dlist.h) */
 /* An anti-aliased line: two pixels a step share the level. The brighter pixel
    wins, so crossings stay clean and the order does not matter. */
 #define PIX(o, l) do { int l_ = l; u8 *p_ = fb_ + (o); if ((*p_ & 15) < l_) *p_ = base | l_; } while (0)
@@ -321,6 +325,26 @@ void line2(real x0, real y0, real x1, real y1, int hue, real lvl)
 		steeprun(o, n, f, g, base, l);
 	}
 }
+#else
+/* a point far off (cut at the near plane): the clip in xfloat, then the draw list */
+static void line2r(real x0, real y0, real x1, real y1, int hue, real lvl)
+{
+	real w = pen > 1.2f ? pen * H * (1 / 480.f) : 1, m = w > 1 ? 2 + w : 1;
+	const int flat = fabsr(x1 - x0) >= fabsr(y1 - y0);
+	const real nx = flat ? 1 : m, ny = flat ? m : 1, mx = W - 1 - nx, my = H - 1 - ny;
+	int l = ftoi(lvl);
+
+	if (l < 1) return;
+	if ((x0 < nx && x1 < nx) || (y0 < ny && y1 < ny) || (x0 > mx && x1 > mx) || (y0 > my && y1 > my)) return;
+#define CLIP(a0, b0, a1, b1, lim, op) \
+	if (a0 op lim) { b0 += (b1 - b0) * (lim - a0) / (a1 - a0); a0 = lim; } \
+	else if (a1 op lim) { b1 += (b0 - b1) * (lim - a1) / (a0 - a1); a1 = lim; }
+	CLIP(x0, y0, x1, y1, nx, <) CLIP(x0, y0, x1, y1, mx, >)
+	if ((y0 < ny && y1 < ny) || (y0 > my && y1 > my)) return;
+	CLIP(y0, x0, y1, x1, ny, <) CLIP(y0, x0, y1, x1, my, >)
+	line2i(fixs(x0, 16), fixs(y0, 16), fixs(x1, 16), fixs(y1, 16), hue, l, fixs(pen, 16));
+}
+#endif
 
 #ifdef LEAN
 /* On a slower CPU the line is set up in 16.16 fixed point: reject, clip and slope are a few muls.l and
@@ -339,6 +363,7 @@ static inline int fix16(real v, int *far)
 }
 static inline int abs_(int a) { return a < 0 ? -a : a; }
 
+#ifndef SOFT
 static void thicki(int x0, int y0, int x1, int y1, int base, int l, int w)
 {
 	int dx = x1 - x0, dy = y1 - y0, ax = abs_(dx), ay = abs_(dy), flat = ax >= ay, n, f, g, wl, t;
@@ -354,6 +379,7 @@ static void thicki(int x0, int y0, int x1, int y1, int base, int l, int w)
 	STAT(st_steps += (long)(t + 1) * w >> 16);
 	thickrun(flat, t, (long)n * (flat ? 1 : W), f, g, base, l, wl);
 }
+#endif
 
 #ifdef SOFT
 void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
@@ -363,13 +389,65 @@ void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
 	if (far) { line2r(fx0, fy0, fx1, fy1, hue, lvl); return; }
 	line2i(x0, y0, x1, y1, hue, l, fixs(pen, 16));
 }
+/* clipped as the line of the other copies, then to whole pixels into the draw list */
 void line2i(int x0, int y0, int x1, int y1, int hue, int l, int pen16)
 {
-	int base = hue << 4, w, m, flat, nx, ny, mx, my, dx, dy, n, f, g, t;
+	int w, m, flat, nx, ny, mx, my, n = dl_n[dl_cur];
+	DLine *d;
 
 	if (l < 1) return;
 	if (l > 15) l = 15;
 	w = pen16 > 78643 ? mul16(pen16, (H << 16) / 480) : 65536;     /* pen > 1.2 */
+	m = w > 65536 ? 2 * 65536 + w : 65536;
+	flat = abs_(x1 - x0) >= abs_(y1 - y0);
+	nx = flat ? 65536 : m; ny = flat ? m : 65536; mx = ((W - 1) << 16) - nx; my = ((H - 1) << 16) - ny;
+	if ((x0 < nx && x1 < nx) || (y0 < ny && y1 < ny) || (x0 > mx && x1 > mx) || (y0 > my && y1 > my)) return;
+#define CLIPI(a0, b0, a1, b1, lim, op) \
+	if (a0 op lim) { b0 += muldiv(b1 - b0, lim - a0, a1 - a0); a0 = lim; } \
+	else if (a1 op lim) { b1 += muldiv(b0 - b1, lim - a1, a0 - a1); a1 = lim; }
+	CLIPI(x0, y0, x1, y1, nx, <) CLIPI(x0, y0, x1, y1, mx, >)
+	if ((y0 < ny && y1 < ny) || (y0 > my && y1 > my)) return;
+	CLIPI(y0, x0, y1, x1, ny, <) CLIPI(y0, x0, y1, x1, my, >)
+	if (n >= DL_MAX) return;
+	STAT(st_lines++);
+	d = &dl[dl_cur][n]; dl_n[dl_cur] = n + 1;
+	d->x0 = (x0 + 32768) >> 16; d->y0 = (y0 + 32768) >> 16; d->x1 = (x1 + 32768) >> 16; d->y1 = (y1 + 32768) >> 16;
+	w = (w + 32768) >> 16;
+	d->hue = hue; d->lvl = l; d->layer = layer; d->w = w < 1 ? 1 : w > 4 ? 4 : w;
+}
+
+/* a line of the list into fb: one pixel a step, w of them across; the brighter level wins */
+static void plot1(int x0, int y0, int x1, int y1, int v)
+{
+	int dx = x1 - x0, dy = y1 - y0, ax = abs_(dx), ay = abs_(dy), sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -W : W, e, n;
+	long o = (long)y0 * W + x0;
+	u8 *const f = fb, *const c = cell;
+	if (ax >= ay) {
+		STAT(st_steps += ax + 1);
+		for (e = ax >> 1, n = ax; n >= 0; n--, o += sx) {
+			if ((f[o] & 15) < (v & 15)) f[o] = v;
+			c[o >> 4] = 1;
+			if ((e -= ay) < 0) { e += ax; o += sy; }
+		}
+	} else {
+		STAT(st_steps += ay + 1);
+		for (e = ay >> 1, n = ay; n >= 0; n--, o += sy) {
+			if ((f[o] & 15) < (v & 15)) f[o] = v;
+			c[o >> 4] = 1;
+			if ((e -= ax) < 0) { e += ay; o += sx; }
+		}
+	}
+}
+void dl_plot(const DLine *l, int n)
+{
+	for (; n--; l++) {
+		int k = -((l->w - 1) >> 1), e = k + l->w, v = l->hue << 4 | l->lvl;
+		if (abs_(l->x1 - l->x0) >= abs_(l->y1 - l->y0))
+			for (; k < e; k++) plot1(l->x0, l->y0 + k, l->x1, l->y1 + k, v);
+		else
+			for (; k < e; k++) plot1(l->x0 + k, l->y0, l->x1 + k, l->y1, v);
+	}
+}
 #else
 void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
 {
@@ -380,7 +458,6 @@ void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
 	if (far) { line2r(fx0, fy0, fx1, fy1, hue, lvl); return; }
 	if (l > 15) l = 15;
 	w = pen > 1.2f ? fix16(pen * H * (1 / 480.f), &far) : 65536;
-#endif
 	m = w > 65536 ? 2 * 65536 + w : 65536;
 	flat = abs_(x1 - x0) >= abs_(y1 - y0);
 	nx = flat ? 65536 : m; ny = flat ? m : 65536; mx = ((W - 1) << 16) - nx; my = ((H - 1) << 16) - ny;
@@ -411,6 +488,7 @@ void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
 		steeprun(rowoff[t], n, f, g, base, l);
 	}
 }
+#endif
 #endif
 
 void linep(P2 a, P2 b, int hue, real lvl)
