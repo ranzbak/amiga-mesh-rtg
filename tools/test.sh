@@ -7,7 +7,8 @@
 cd "$(dirname "$0")/.." && mkdir -p build || exit 1
 gcc -O1 -g -DHOST -ffast-math -fsingle-precision-constant -fsanitize=address,undefined -fno-sanitize-recover \
     src/{host,gfx,scene,player}.c -lm -o build/host_san || exit 1
-make -s build/pre_test && build/pre_test music/mesh.mod > build/t4 && echo "tables: ok" || { cat build/t4; echo "tables FAILED"; exit 1; }
+make -s build/pre_test build/fix_test && build/pre_test music/mesh.mod > build/t4 && echo "tables: ok" && build/fix_test > build/t5 &&
+  echo "integer projection: ok" || { cat build/t4 build/t5; echo "tables or integer projection FAILED"; exit 1; }
 build/host_san music/mesh.mod 640 480 0 99999 7 > /dev/null 2> build/t1 & a=$!
 build/host_san music/mesh.mod 1280 720 3 99999 21 > /dev/null 2> build/t2 & b=$!
 ( build/host music/mesh.mod audio > build/own.raw &&

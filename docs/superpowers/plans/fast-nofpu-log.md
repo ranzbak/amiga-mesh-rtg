@@ -39,3 +39,18 @@ Emulators: `e4` = FS-UAE A1200, 68030 28 MHz cycle exact, uaegfx (RTG) or AGA; `
 - Profile of the soft copy at the bench ticks (xfloat operations, `cnt/`), the baseline for Tasks 3-5:
   operator+ 18 %, linep 11 %, line2 8 %, projview 6 %, sind 5 %, proj 3 %, seaside 2.5 %; about
   100,000 xfloat operations a frame outside `scene_init`.
+
+## Task 3: integer world, projection, fog
+
+- `proji`/`linepi` (src/fix.h, gfx.c); outline, poly (coast, river), graticule, lights and the stars read
+  the tables and run in integers. Deviations: view coordinates in **1/16 m**, not 1/4 m (at 1/4 m a point
+  90 m ahead was off by 0.7 px: jitter near the camera); the dot product keeps its 64-bit sum and rounds
+  once (`dotv`, 3 `muls.l` + `add`/`addx`). `P2i` has a fourth field, `far` (in front but over 2^sfar
+  focal lengths off-axis: kept in view space, the line takes the xfloat path).
+- `fix_test` compares with the same camera in double precision (xfloat keeps about 27 bits: 30 cm at
+  22,000 km, too coarse as a reference): 74,715 points, worst 0.138 px, depth 0.038 %; 9,572 lines,
+  worst fog level 0.011. Soft frames vs float: median 0.27 %, worst 2.87 % (limits 0.5 %, 3 %).
+- `Mesh BENCH NOFPU` (e4 RTG): **681/50 s** (788). `Mesh BENCH NOFPU AGA`: **587/50 s** (688).
+- Profile (xfloat operations a frame at the bench ticks): 73,353 (about 100,000 before). Top: operator+
+  17 %, linep 13 %, line2 9 %, projview 7 %, proj 4 %, seaside 4 %, links 3 %, place 3 %.
+- `Mesh` 1,260,080 bytes.

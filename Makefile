@@ -47,6 +47,8 @@ build/precalc: tools/precalc.c $(PRE) $(HDR) | build
 	gcc -O2 -g -DHOST -DPRECALC -ffast-math -fsingle-precision-constant -Wall -Wextra tools/precalc.c $(PRE) -lm -o $@
 build/pre.c: build/precalc music/mesh.mod
 	build/precalc music/mesh.mod > $@.tmp && mv $@.tmp $@
+build/fix_test: tools/fix_test.c build/pre.c src/gfx.c $(HDR)
+	g++ -O2 -g -DHOST -DSOFT $(XX) -Isrc tools/fix_test.c src/gfx.c build/pre.c -o $@
 build/pre_test: tools/pre_test.c build/pre.c $(PRE) $(HDR)
 	gcc -O2 -g -DHOST -DPRECALC -ffast-math -fsingle-precision-constant -Wall -Wextra -Isrc tools/pre_test.c $(PRE) build/pre.c -lm -o $@
 

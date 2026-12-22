@@ -47,6 +47,7 @@ static inline int mul16(int a, int b)          /* a * b >> 16 */
 #define ENTRY extern "C" __attribute__((noinline, externally_visible))
 #include "xfloat.h"
 typedef xfloat real;
+#define FIXH 1                                  /* fix.h after V and P2 */
 #else
 #ifdef COPY
 #define ENTRY __attribute__((noinline, externally_visible))
@@ -78,6 +79,9 @@ extern real pen, penw;                 /* line width: pixels at 640x480; kilomet
 extern V camR, camU, camF, camE;
 #ifdef HOST
 extern long st_steps, st_lines, st_verts;
+#endif
+#ifdef FIXH
+#include "fix.h"
 #endif
 
 ENTRY void gfx_init(void);

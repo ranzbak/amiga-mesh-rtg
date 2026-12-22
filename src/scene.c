@@ -34,6 +34,9 @@ static real ss(real a, real b, real x) { x = cl((x - a) / (b - a)); return x * x
 static real win(real a, real b, real f, real x) { return ss(a, a + f, x) * (1 - ss(b - f, b, x)); }
 static real fr(real x) { x -= ftoi(x - .5f); return x < 0 ? x + 1 : x >= 1 ? x - 1 : x; }
 static real hash(int n) { unsigned i = n * 7919u + 13; i ^= i >> 5; i = i * 6151 + 77; return (real)((i >> 6) & 1023) * (1 / 1024.f); }
+#ifdef SOFT
+static int hashi(int n) { unsigned i = n * 7919u + 13; i ^= i >> 5; i = i * 6151 + 77; return (i >> 6) & 1023; }   /* hash() * 1024 */
+#endif
 static real env(int ins, real ticks)
 {
 	real d = 1 - (mod_ticks - mod_hit[ins]) / ticks;
@@ -181,6 +184,29 @@ static V wobble(V p)
 	}
 	return p;
 }
+#ifdef SOFT
+/* wobble() in integers: the same waves through the 2.14 sine table */
+static int wobon, wA3, wA15, wkx, wkz, wkz2, wo1, wo2, wo3;
+static void wobble_pre(void)
+{
+	real k, a, q = 1024 / 6.2831853f / PRE_M * 128;            /* sine table steps a world unit, << 7 */
+	if (!(wobon = wob > 0)) return;
+	a = wob * (1 + alt * .012f); k = 1 / (1 + alt * .012f);
+	wA3 = km16(a * 3); wA15 = km16(a * 1.5f);
+	wkx = fixs(k * .21f * q, 32); wkz = fixs(k * .17f * q, 32); wkz2 = fixs(k * .3f * q, 32);
+	wo1 = fixs(T * 5 * (1024 / 6.2831853f), 7) + 64; wo2 = fixs(T * -4 * (1024 / 6.2831853f), 7) + 64 + (256 << 7);
+	wo3 = fixs(T * 7 * (1024 / 6.2831853f), 7) + 64;
+}
+static inline Vi wobblei(Vi p)
+{
+	if (wobon) {
+		int s = sini[(mulhi(p.x, wkx) + wo1) >> 7 & 1023], c = sini[(mulhi(p.z, wkz) + wo2) >> 7 & 1023];
+		p.y += mul14(mul14(wA3, s), c);
+		p.x += mul14(wA15, sini[(mulhi(p.z, wkz2) + wo3) >> 7 & 1023]);
+	}
+	return p;
+}
+#endif
 static V home[NN];
 static V town(int i) { return wobble(home[i]); }
 
@@ -340,6 +366,8 @@ static void fly(void)
 }
 #endif
 #ifdef SOFT
+static int gLonI, gLatI;                        /* gLon, gLat in 1/100 degree, from the table */
+static void visi_pre(void), wobble_pre(void);
 /* the camera of the float scene from the PC's table; the horizon terms as fly() has them */
 static void flypre(long ticks)
 {
@@ -357,6 +385,9 @@ static void flypre(long ticks)
 	gLim = RE * RE / gEl; gTan = RE / sqrtr(alt * (2 * RE + alt));
 	fogfar = 20 + alt * 3.2f;
 	fogk = 1 / (fogfar * fogfar);
+	gLonI = c->lon; gLatI = c->lat;
+	frame_pre();
+	visi_pre(); wobble_pre();
 }
 #endif
 /* 0: behind the Earth, 1: in sight; the ground fades out towards the horizon */
@@ -376,7 +407,39 @@ static real viss(V p)
 	if (alt < 30) return 1;
 	return cl(4 * (dot(sub(p, GC), gE) - gLim) / (RE - gLim));
 }
+#ifdef SOFT
+/* viss() for a point of the integer world: 0..1 in 16.16 */
+#define RE16 (6371 * PRE_M)
+static int vison, gEi[3], gLim4, gLimq, visk;
+static void visi_pre(void)
+{
+	int re4 = 6371 * 4000;
+	vison = alt >= 30;
+	gEi[0] = fixs(gE.x, 30); gEi[1] = fixs(gE.y, 30); gEi[2] = fixs(gE.z, 30);
+	gLim4 = fixs(gLim * 1000, 2);
+	gLimq = (re4 - gLim4) >> 2; if (gLimq < 1) gLimq = 1;
+	visk = muldiv(1 << 30, 16, re4 - gLim4 > 4 ? re4 - gLim4 : 4);      /* 4 << 32 / (RE - gLim), in 1/4 m */
+}
+static inline int vissi(const int *p)
+{
+	int d;
+	if (!vison) return 65536;
+	d = dot30(p[0], p[1] + RE16, p[2], gEi) - gLim4;
+	return d <= 0 ? 0 : d >= gLimq ? 65536 : mul16(d, visk);
+}
+#endif
 /* --------------------------------------------------------------- the pieces */
+#ifdef SOFT
+static void polyi(const int (*c)[3], int n, int hue, real lvl)
+{
+	P2i a = { 0, 0, 0, 0 }, b;
+	int i, l8 = fixs(lvl, 8);
+	for (i = 0; i < n; i++, a = b) {
+		b = proji(wobblei(vi(c[i])));
+		if (i) linepi(a, b, hue, l8);
+	}
+}
+#else
 static void poly(const real (*c)[2], int n, int hue, real lvl)
 {
 	P2 a, b;
@@ -386,6 +449,7 @@ static void poly(const real (*c)[2], int n, int hue, real lvl)
 		if (i) linep(a, b, hue, lvl);
 	}
 }
+#endif
 
 /* LOWDETAIL (off; for a look first): without FPU fewer link segments, every second point of the Europe
    and world maps, every second line of the 5 and 15 degree grids, half the stars */
@@ -394,6 +458,20 @@ static void poly(const real (*c)[2], int n, int hue, real lvl)
 #else
 #define LOD 0
 #endif
+#ifdef SOFT
+static void outlinei(const short *m, const int (*v)[3], int hue, real lvl)
+{
+	P2i a = { 0, 0, 0, 0 }, b;
+	int f = 0, g, i, n, l8 = fixs(lvl, 8);
+	if (l8 <= 0) return;
+	for (; (n = *m); m += 1 + 2 * n)
+		for (i = 0; i < n; i++, v++, a = b, f = g) {
+			if (LOD && m != map_nl && (i & 1) && i + 1 < n) { b = a; g = f; continue; }
+			g = vissi(*v); if (g > 0) b = proji(wobblei(vi(*v))); else b = a;
+			if (i && f > 0 && g > 0) linepi(a, b, hue, mul16(l8, f < g ? f : g));
+		}
+}
+#else
 static V mapnl[NL_POINTS], mapeu[EUROPE_POINTS], mapwo[WORLD_POINTS];
 static void mapinit(const short *m, V *v)
 {
@@ -413,7 +491,31 @@ static void outline(const short *m, const V *v, int hue, real lvl)
 			if (i && f > 0 && g > 0) linep(a, b, hue, lvl * (f < g ? f : g));
 		}
 }
+#endif
 /* meridians and parallels: ni x nj lines, every so many degrees */
+#ifdef SOFT                                     /* the points from the PC's tables: k 0, 1, 2 for 1, 5, 15 degrees */
+static void graticulei(int k, int lon, int ni, int lat, int nj, real lvl)
+{
+	static P2i q[25][13];
+	static int f[25][13];
+	const PreGrid *gd = &pre_gdim[k];
+	const int (*t)[3] = k == 0 ? pre_grid1 : k == 1 ? pre_grid5 : pre_grid15;
+	int step = k == 0 ? 1 : k == 1 ? 5 : 15, i, j, l8 = fixs(lvl, 8);
+	if (lvl < 1) return;
+	for (i = 0; i < ni; i++) for (j = 0; j < nj; j++) {
+		int c = (lon + i * step - gd->lon0) / step, r = (lat + j * step - gd->lat0) / step, w;
+		int oi = LOD && step > 1 && ((lon / step + i) & 1), oj = LOD && step > 1 && ((lat / step + j) & 1);
+		f[i][j] = 0;
+		if ((oi && oj) || c < 0 || c >= gd->nlon || r < 0 || r >= gd->nlat) continue;     /* not in the table: not drawn */
+		f[i][j] = vissi(t[r * gd->nlon + c]);
+		if (f[i][j] <= 0) continue;
+		q[i][j] = proji(wobblei(vi(t[r * gd->nlon + c])));
+		w = mul16(l8, f[i][j]);
+		if (i && f[i - 1][j] > 0 && !oj) linepi(q[i - 1][j], q[i][j], LAND, w);
+		if (j && f[i][j - 1] > 0 && !oi) linepi(q[i][j - 1], q[i][j], LAND, w);
+	}
+}
+#else
 static void graticule(int step, int lon, int ni, int lat, int nj, real lvl)
 {
 	static P2 q[25][13];
@@ -435,8 +537,11 @@ static void graticule(int step, int lon, int ni, int lat, int nj, real lvl)
 		if (j && f[i][j - 1] > 0 && !oi) linep(q[i][j - 1], q[i][j], LAND, lvl * f[i][j]);
 	}
 }
+#endif
 #define NSTAR 260
+#ifndef SOFT                                    /* the copy without FPU: pre_star[] */
 static V star[NSTAR];
+#endif
 static real rim[65][2], wav[41][2], rng[29][2];   /* cosine and sine of the fixed angles in space(), wave(), ring() */
 /* the edge of the Earth, a glow of air around it, and the stars behind */
 static void space(real lvl)
@@ -456,6 +561,27 @@ static void space(real lvl)
 		}
 	}
 	pen = 1;
+#ifdef SOFT
+	{                                       /* the stars: directions in 2.14, in the camera's frame */
+		static const V *ax[3] = { &camR, &camU, &camF };
+		int c[3][3], e30[3] = { fixs(gE.x, 30), fixs(gE.y, 30), fixs(gE.z, 30) };
+		int thr = fixs(1 - RE * RE / (gEl * gEl), 30), lv = fixs(lvl, 16);
+		unsigned t16 = fixs(T * 2 * (1024 / 6.2831853f), 16) + 32768;
+		for (k = 0; k < 3; k++) { c[k][0] = fixs(ax[k]->x, 30); c[k][1] = fixs(ax[k]->y, 30); c[k][2] = fixs(ax[k]->z, 30); }
+		for (i = 0; i < (LOD ? NSTAR / 2 : NSTAR); i++) {
+			const short *s = pre_star[i];
+			int fw = mul14(c[2][0], s[0]) + mul14(c[2][1], s[1]) + mul14(c[2][2], s[2]), se, x, y, l;
+			if (fw < 1 << 29) continue;
+			se = mul14(e30[0], s[0]) + mul14(e30[1], s[1]) + mul14(e30[2], s[2]);
+			if (se < 0 && mulhi(se, se) << 2 > thr) continue;
+			x = (W << 15) + muldiv(mul14(c[0][0], s[0]) + mul14(c[0][1], s[1]) + mul14(c[0][2], s[2]), focal16, fw);
+			y = (H << 15) - muldiv(mul14(c[1][0], s[0]) + mul14(c[1][1], s[1]) + mul14(c[1][2], s[2]), focal16, fw);
+			if (shearing && y > 0 && y < H << 16) x += fixs(shear[(y >> 16) * 32 / H & 31], 16);
+			l = (mul16(lv, (8 << 8) + (hashi(i + 400) * 3 >> 1) + (sini[(t16 + i * 10680771u) >> 16 & 1023] >> 5)) + 128) >> 8;
+			line2i(x, y, x + ((1 + (i % 9 == 0)) << 16), y, GREY, l, 1 << 16);
+		}
+	}
+#else
 	for (i = 0; i < (LOD ? NSTAR / 2 : NSTAR); i++) {
 		V s = star[i];
 		real d = dot(s, gE) * gEl;
@@ -463,10 +589,37 @@ static void space(real lvl)
 		b = proj(add(camE, mul(s, 8)));
 		line2(b.x, b.y, b.x + 1 + (i % 9 == 0), b.y, GREY, lvl * (8 + 6 * hash(i + 400) + 2 * sn(T * 2 + i)));
 	}
+#endif
 }
 
 /* everyone else out there: a light on each dot, and its two nearest neighbours */
 #define ND ((int)(sizeof map_dots / sizeof *map_dots))
+#ifdef SOFT
+static real don[ND];                            /* when each dot lights up, from scene_init() */
+static void lights(real lvl)
+{
+	static P2i q[ND];
+	static int f[ND];
+	int i, k, beat, l8 = fixs(lvl, 8), p16 = fixs(2.2f, 16);
+	if (lvl <= 0) return;
+	beat = (int)(T * 125 / 60.f) * 7;
+	for (i = 0; i < ND; i++) {
+		real a = R - don[i], z;
+		int z16;
+		f[i] = a > 0 ? vissi(pre_dots[i]) : 0;
+		if (f[i] <= 0) continue;
+		q[i] = proji(vi(pre_dots[i]));
+		if (q[i].z <= NEARI || q[i].far) continue;      /* the light: only on the screen; its links may be cut */
+		z = (real)H / 480.f * (1.7f + eKick * 2.2f * hash(i + beat) + (a < .1f ? (.1f - a) * 50 : 0));
+		z16 = fixs(z, 16);
+		line2i(q[i].x - z16, q[i].y, q[i].x + z16, q[i].y, i % 11 + 1, (mul16(l8 * 14, f[i]) + 128) >> 8, p16);
+	}
+	for (i = 0; i < ND; i++) for (k = 0; k < 2; k++) {
+		int j = pre_dotn[i][k];
+		if (f[i] > 0 && f[j] > 0) linepi(q[i], q[j], TEAL, mul16(l8 * 7, f[i] < f[j] ? f[i] : f[j]));
+	}
+}
+#else
 static V dotp[ND];
 static u8 dotn[ND][2];
 static void lights(real lvl)
@@ -491,6 +644,7 @@ static void lights(real lvl)
 		if (f[i] > 0 && f[j] > 0) linep(q[i], q[j], TEAL, lvl * 7 * (f[i] < f[j] ? f[i] : f[j]));
 	}
 }
+#endif
 
 static real dune(real s, real d)     /* d: 0 = the top row, + = to the sea */
 {
@@ -1394,16 +1548,28 @@ void scene_init(void)
 		L[i].on = N[n].on;
 		L[i].re = circle(n) == 1 ? 15.02f + (real)(n - NW) * .035f : circle(n) == 2 ? 15.4f + (real)(n - NC) * .028f : 0;
 	}
+#ifndef SOFT                                    /* the copy without FPU has these from the PC (pre.h) */
 	mapinit(map_nl, mapnl); mapinit(map_europe, mapeu); mapinit(map_world, mapwo);
+#endif
 	frame(5, 38, &HZ, &HX, &HY);
 	HC = add(GC, mul(HZ, RE + 7000)); HX = mul(HX, 300); HY = mul(HY, 300); HZ = mul(HZ, 300);
+#ifdef SOFT
+	(void)u; (void)j; (void)k;
+	for (i = 0; i < ND; i++) {
+		real dl = (real)map_dots[i][0] * .01f + 8;
+		if (dl > 0) dl -= 360;
+		don[i] = 16.45f + dl * (-1.95f / 360) + hash(i) * .25f;
+	}
+#else
 	for (i = 0; i < NSTAR; i++) {
 		real an = hash(i) * 360, h = hash(i + 200) * 2 - 1, q = sqrtr(1 - h * h);
 		star[i] = v3(q * sind(an + 90), h, q * sind(an));
 	}
+#endif
 	for (i = 0; i <= 64; i++) { rim[i][0] = sind((real)i * 5.625f + 90); rim[i][1] = sind((real)i * 5.625f); }
 	for (i = 0; i <= 40; i++) { wav[i][0] = sind((real)(i * 9 + 90)); wav[i][1] = sind((real)(i * 9)); }
 	for (i = 0; i <= 28; i++) { rng[i][0] = cs((real)i * .2244f); rng[i][1] = sn((real)i * .2244f); }
+#ifndef SOFT
 	for (i = 0; i < ND; i++) dotp[i] = surf((real)map_dots[i][0] * .01f, (real)map_dots[i][1] * .01f);
 	for (i = 0; i < ND; i++) for (k = 0; k < 2; k++) {
 		real best = 1e9f;
@@ -1412,6 +1578,7 @@ void scene_init(void)
 			if (j != i && !(k && j == dotn[i][0]) && dot(u, u) < best) { best = dot(u, u); dotn[i][k] = j; }
 		}
 	}
+#endif
 }
 
 void scene_draw(long ticks)
@@ -1456,15 +1623,29 @@ void scene_draw(long ticks)
 	lighthouse(beach);
 	if (map > 0) {
 		real l = map * (1 - ss(60, 130, alt));
+#ifdef SOFT
+		penw = .045f; polyi(pre_coast, sizeof coast / sizeof *coast, GREY, 11 * l);
+		penw = .03f; polyi(pre_river, sizeof river / sizeof *river, SEA, 11 * l); penw = 0;
+#else
 		penw = .045f; poly(coast, sizeof coast / sizeof *coast, GREY, 11 * l);
 		penw = .03f; poly(river, sizeof river / sizeof *river, SEA, 11 * l); penw = 0;
+#endif
 	}
+#ifdef SOFT                                     /* the windows from the table's lon, lat: as tools/precalc.c has them */
+	pen = 1.8f; outlinei(map_nl, pre_map_nl, GREY, 12 * ss(60, 130, alt) * (1 - ss(1400, 2600, alt)));
+	pen = 1.5f; outlinei(map_europe, pre_map_eu, GREY, 11 * ss(350, 800, alt) * (1 - ss(5000, 8000, alt)));
+	outlinei(map_world, pre_map_wo, GREY, 12 * ss(4000, 7000, alt)); pen = 1;
+	graticulei(0, pre_fdiv(gLonI + 50, 100) - 9, 19, pre_fdiv(gLatI + 50, 100) - 6, 13, 5 * ss(40, 90, alt) * (1 - ss(700, 1300, alt)));
+	graticulei(1, pre_fdiv(gLonI + 250, 500) * 5 - 60, 25, pre_fdiv(gLatI + 250, 500) * 5 - 30, 13, 5 * ss(700, 1300, alt) * (1 - ss(4000, 7000, alt)));
+	graticulei(2, 0, 25, -90, 13, 4 * ss(4000, 7000, alt));
+#else
 	pen = 1.8f; outline(map_nl, mapnl, GREY, 12 * ss(60, 130, alt) * (1 - ss(1400, 2600, alt)));
 	pen = 1.5f; outline(map_europe, mapeu, GREY, 11 * ss(350, 800, alt) * (1 - ss(5000, 8000, alt)));
 	outline(map_world, mapwo, GREY, 12 * ss(4000, 7000, alt)); pen = 1;
 	graticule(1, ftoi(gLon) - 9, 19, ftoi(gLat) - 6, 13, 5 * ss(40, 90, alt) * (1 - ss(700, 1300, alt)));
 	graticule(5, ftoi(gLon * .2f) * 5 - 60, 25, ftoi(gLat * .2f) * 5 - 30, 13, 5 * ss(700, 1300, alt) * (1 - ss(4000, 7000, alt)));
 	graticule(15, 0, 25, -90, 13, 4 * ss(4000, 7000, alt));
+#endif
 	polder((P > 2.6f ? 1 : 0) * (1 - ss(14, 30, alt)) * land);
 	penw = .012f;                           /* houses nearby have bold lines */
 	if (P > 2.7f && alt < 16 && land > 0 && !(P > 9 && P < 11)) {

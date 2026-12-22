@@ -25,6 +25,14 @@ real pre_focal(void) { return focal; }
 #ifdef SOFT
 static int cax[3][3];                   /* camR, camU, camF in 2.30 */
 static real halfW, halfH, fullH;
+static int eyei[3], sfar, shear16[32];
+int focal16;   /* the integer camera: eye in 1/16 m, focal 16.16 */
+int fogf16;
+short sini[1024];
+#ifdef HOST
+int st_lvl8;
+real st_lvlx;
+#endif
 #endif
 #ifdef __cplusplus
 unsigned xf_sqrt0[768];
@@ -57,6 +65,9 @@ void gfx_init(void)
 		sintab[512 + i] = sintab[1024 - i] = -s;
 	}
 	for (i = 0; i < H; i++) rowoff[i] = (long)i * W;
+#ifdef SOFT
+	for (i = 0; i < 1024; i++) sini[i] = fixs(sintab[i], 14);
+#endif
 	for (i = 0; i < 256; i++) share[i >> 4][i & 15] = (i >> 4) * (i & 15) >> 4;
 }
 
@@ -90,21 +101,20 @@ void camera_pre(const int *eye, const short *ax, real roll, real zoom)
 	V *a[3] = { &camR, &camU, &camF }, r;
 	real c = cs(roll), s = sn(roll);
 	int i;
-	camE = v3(xfloat::mk(eye[0], 0) * (1.f / PRE_M), xfloat::mk(eye[1], 0) * (1.f / PRE_M), xfloat::mk(eye[2], 0) * (1.f / PRE_M));
+	camE = v3(xfloat::mk(eye[0], 0) / PRE_M, xfloat::mk(eye[1], 0) / PRE_M, xfloat::mk(eye[2], 0) / PRE_M);     /* / PRE_M: 30 bits, a float constant has 24 */
 	for (i = 0; i < 3; i++) *a[i] = v3(xfloat::mk(ax[i * 3], -14), xfloat::mk(ax[i * 3 + 1], -14), xfloat::mk(ax[i * 3 + 2], -14));
 	r = camR;
 	camR = add(mul(r, c), mul(camU, s));
 	camU = sub(mul(camU, c), mul(r, s));
 	for (i = 0; i < 3; i++) { cax[i][0] = fixs(a[i]->x, 30); cax[i][1] = fixs(a[i]->y, 30); cax[i][2] = fixs(a[i]->z, 30); }
+	for (i = 0; i < 3; i++) eyei[i] = eye[i];
 	focal = H * zoom;
+	focal16 = fixs(focal, 16);
+	for (sfar = 0; sfar < 20 && !(focal16 >> (29 - sfar)); sfar++) ;     /* |x| < z << sfar: x * focal / z fits */
 	halfW = (real)W * .5f; halfH = (real)H * .5f; fullH = H;
 }
 /* d = p - eye in xfloat, then its three parts to one exponent and the dot products in integers */
 static inline int align(real v, int e) { int k = e - v.e; return !v.m || k > 31 ? 0 : v.m >> k; }
-static inline int dot30(int x, int y, int z, const int *c)    /* c in 2.30: the sum times 2^-30, over 4 */
-{
-	return (int)((long long)x * c[0] >> 32) + (int)((long long)y * c[1] >> 32) + (int)((long long)z * c[2] >> 32);
-}
 V toview(V d)
 {
 	V o;
@@ -119,6 +129,54 @@ V toview(V d)
 	return o;
 }
 P2 proj(V p) { return projview(toview(sub(p, camE))); }
+
+void frame_pre(void)
+{
+	int i;
+	fogf16 = km16(fogfar);
+	for (i = 0; i < 32; i++) shear16[i] = fixs(shear[i], 16);
+}
+P2i proji(Vi p)
+{
+	P2i o;
+	int dx = p.x - eyei[0], dy = p.y - eyei[1], dz = p.z - eyei[2];
+	STAT(st_verts++);
+	o.x = dotv(dx, dy, dz, cax[0]); o.y = dotv(dx, dy, dz, cax[1]); o.z = dotv(dx, dy, dz, cax[2]); o.far = 0;
+	if (o.z > NEARI) {
+		int ax = o.x < 0 ? -o.x : o.x, ay = o.y < 0 ? -o.y : o.y;
+		if ((ax >> sfar) >= o.z || (ay >> sfar) >= o.z) o.far = 1;
+		else {
+			o.x = (W << 15) + muldiv(o.x, focal16, o.z);
+			o.y = (H << 15) - muldiv(o.y, focal16, o.z);
+			if (shearing && o.y > 0 && o.y < H << 16) o.x += shear16[(o.y >> 16) * 32 / H & 31];
+		}
+	}                                       /* else x, y stay in view space, for the clip */
+	return o;
+}
+static P2 top2(P2i p)                           /* for the xfloat path: behind, or far off */
+{
+	P2 o;
+	if (p.z > NEARI && !p.far) { o.x = xfloat::mk(p.x, -16); o.y = xfloat::mk(p.y, -16); o.z = xfloat::mk(p.z, 0) / PRE_M; return o; }
+	return projview(v3(xfloat::mk(p.x, 0) / PRE_M, xfloat::mk(p.y, 0) / PRE_M, xfloat::mk(p.z, 0) / PRE_M));
+}
+void linepi(P2i a, P2i b, int hue, int lvl8)
+{
+	int z, t, pen16;
+	if (a.z <= NEARI && b.z <= NEARI) return;
+	if (a.far || b.far || a.z <= NEARI || b.z <= NEARI) { linep(top2(a), top2(b), hue, xfloat::mk(lvl8, -8)); return; }
+	z = (a.z >> 1) + (b.z >> 1);
+	if (z >= fogf16) return;
+	t = muldiv(z, 1 << 16, fogf16);
+	lvl8 = mul16(lvl8, 65536 - mul16(t, t));
+	STAT(st_lvl8 = lvl8);
+	if (lvl8 <= 128) return;
+	pen16 = fixs(pen, 16);
+	if (penw.m > 0) {                       /* near lines are thick */
+		int w = muldiv(km16(penw), 480 << 16, z);
+		if (w > pen16) pen16 = w > 4 << 16 ? 4 << 16 : w;
+	}
+	line2i(a.x, a.y, b.x, b.y, hue, (lvl8 + 128) >> 8, pen16);
+}
 P2 projview(V v)
 {
 	P2 o = { v.x, v.y, v.z };
@@ -297,6 +355,22 @@ static void thicki(int x0, int y0, int x1, int y1, int base, int l, int w)
 	thickrun(flat, t, (long)n * (flat ? 1 : W), f, g, base, l, wl);
 }
 
+#ifdef SOFT
+void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
+{
+	int far = 0, x0 = fix16(fx0, &far), y0 = fix16(fy0, &far), x1 = fix16(fx1, &far), y1 = fix16(fy1, &far), l = ftoi(lvl);
+	if (l < 1) return;
+	if (far) { line2r(fx0, fy0, fx1, fy1, hue, lvl); return; }
+	line2i(x0, y0, x1, y1, hue, l, fixs(pen, 16));
+}
+void line2i(int x0, int y0, int x1, int y1, int hue, int l, int pen16)
+{
+	int base = hue << 4, w, m, flat, nx, ny, mx, my, dx, dy, n, f, g, t;
+
+	if (l < 1) return;
+	if (l > 15) l = 15;
+	w = pen16 > 78643 ? mul16(pen16, (H << 16) / 480) : 65536;     /* pen > 1.2 */
+#else
 void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
 {
 	int far = 0, x0 = fix16(fx0, &far), y0 = fix16(fy0, &far), x1 = fix16(fx1, &far), y1 = fix16(fy1, &far);
@@ -306,6 +380,7 @@ void line2(real fx0, real fy0, real fx1, real fy1, int hue, real lvl)
 	if (far) { line2r(fx0, fy0, fx1, fy1, hue, lvl); return; }
 	if (l > 15) l = 15;
 	w = pen > 1.2f ? fix16(pen * H * (1 / 480.f), &far) : 65536;
+#endif
 	m = w > 65536 ? 2 * 65536 + w : 65536;
 	flat = abs_(x1 - x0) >= abs_(y1 - y0);
 	nx = flat ? 65536 : m; ny = flat ? m : 65536; mx = ((W - 1) << 16) - nx; my = ((H - 1) << 16) - ny;
@@ -352,6 +427,9 @@ void linep(P2 a, P2 b, int hue, real lvl)
 	if (z >= fogfar) return;
 #ifdef LEAN
 	lvl *= 1 - z * z * fogk;                /* a divide less; the FPU copy keeps its exact levels */
+#if defined(SOFT) && defined(HOST)
+	st_lvlx = lvl;
+#endif
 #else
 	lvl *= 1 - z * z / (fogfar * fogfar);
 #endif
