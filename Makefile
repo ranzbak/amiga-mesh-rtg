@@ -21,8 +21,13 @@ SOFT    = -m68020 -msoft-float -DSOFT
 F881    = -m68030 -m68881 -DF881
 XX      = -x c++ -std=gnu++20 -fno-exceptions -fno-rtti -Wno-extra
 
-build/mesh.elf: $(SRC) $(HDR) music/mesh.mod build/soft.o build/f881.o | build
-	$(CROSS)gcc $(FLAGS) $(FPU) $(M68K) -g -flto -flto-partition=one -fwhole-program -Wl,--emit-relocs,-Ttext=0,-Map=build/mesh.map $(SRC) build/soft.o build/f881.o -o $@
+build/mesh.elf: $(SRC) $(HDR) music/mesh.mod build/soft.o build/f881.o build/blit.o build/layers.o | build
+	$(CROSS)gcc $(FLAGS) $(FPU) $(M68K) -g -flto -flto-partition=one -fwhole-program -Wl,--emit-relocs,-Ttext=0,-Map=build/mesh.map $(SRC) build/soft.o build/f881.o build/blit.o build/layers.o -o $@
+
+# the blitter path of the copy without FPU (AGA): 68020 code, no FPU, no runtime library
+build/blit.o build/layers.o: build/%.o: src/%.c $(HDR) | build
+	$(CROSS)gcc $(FLAGS) -m68020 -msoft-float $(M68K) -g -c $< -o $@
+	@! $(CROSS)objdump -t $@ | grep -E '\*UND\*.* __' || { echo "$@ calls the runtime library"; rm $@; false; }
 
 # the scene for a 68030 or 68020 with a 68881/68882: no fsadd and friends there, and its fintrz traps on a 68040
 build/f881.o: build/f881-gfx.o build/f881-scene.o
@@ -64,16 +69,23 @@ music/mesh.mod: music/mkmod.py
 build/host: src/host.c src/gfx.c src/scene.c src/player.c $(HDR) | build
 	gcc -O2 -g -DHOST -ffast-math -fsingle-precision-constant -Wall -Wextra $(filter %.c,$^) -lm -o $@
 # the same with the engine of the copy without FPU
-build/host_xf: src/host.c src/gfx.c src/scene.c src/player.c build/pre.c $(HDR) | build
+build/host_xf: src/host.c src/gfx.c src/scene.c src/player.c src/layers.c build/pre.c $(HDR) | build
 	g++ -O2 -g -DHOST -DSOFT $(XX) -c src/gfx.c -o build/xf-gfx.o && g++ -O2 -g -DHOST -DSOFT $(XX) -c src/scene.c -o build/xf-scene.o
 	g++ -O2 -g -DHOST -DSOFT $(XX) -Isrc -c build/pre.c -o build/xf-pre.o
-	gcc -O2 -g -DHOST -ffast-math -fsingle-precision-constant src/host.c src/player.c build/xf-gfx.o build/xf-scene.o build/xf-pre.o -lm -o $@
+	gcc -O2 -g -DHOST -DXF -ffast-math -fsingle-precision-constant src/host.c src/player.c src/layers.c build/xf-gfx.o build/xf-scene.o build/xf-pre.o -lm -o $@
 
 # the whole demo as a film, with the music
 preview: build/mesh.mp4
 build/mesh.mp4: build/host music/mesh.mod
 	build/host music/mesh.mod $(SIZE) 0 99999 1 2> build/stats.txt | ffmpeg -loglevel error -y \
 	  -f image2pipe -framerate 50 -c:v ppm -i - -f libopenmpt -i music/mesh.mod \
+	  -c:v libx264 -threads 2 -preset veryfast -crf 17 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest $@
+
+# the AGA copy without FPU as the blitter draws it (the PC model of src/layers.c), doubled to 640x512
+layers: build/layers.mp4
+build/layers.mp4: build/host_xf music/mesh.mod
+	MESH_LAYERS=1 build/host_xf music/mesh.mod 320 256 0 99999 1 2> build/layers.txt | ffmpeg -loglevel error -y \
+	  -f image2pipe -framerate 50 -c:v ppm -i - -f libopenmpt -i music/mesh.mod -vf scale=640:512:flags=neighbor \
 	  -c:v libx264 -threads 2 -preset veryfast -crf 17 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest $@
 
 # the release: a drawer with its icon, for Workbench
@@ -90,4 +102,4 @@ build:
 	mkdir -p $@
 clean:
 	rm -rf build Mesh Mesh.info Mesh.zip
-.PHONY: all preview dist test clean
+.PHONY: all preview layers dist test clean

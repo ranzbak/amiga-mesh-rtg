@@ -21,6 +21,8 @@
 #include "player.h"
 #include "scene.h"
 #include "c2p.h"
+#include "layers.h"
+#include "blit.h"
 void soft_gfx_init(void), soft_scene_init(void), soft_scene_draw(long);   /* built without FPU */
 void f881_gfx_init(void), f881_scene_init(void), f881_scene_draw(long);   /* built for a 68881/68882 */
 extern unsigned long (*sc_clock)(void), sc_t[20];                         /* STATS: the soft copy's parts */
@@ -29,12 +31,12 @@ extern unsigned long (*sc_clock)(void), sc_t[20];                         /* STA
 #define ciaa   ((volatile struct CIA *)0xbfe001)
 #define ciab   ((volatile struct CIA *)0xbfd000)
 
-struct ExecBase *SysBase;
+SHARED struct ExecBase *SysBase;               /* SHARED: blit.c too */
 struct DosLibrary *DOSBase;
 struct IntuitionBase *IntuitionBase;
-struct GfxBase *GfxBase;
+SHARED struct GfxBase *GfxBase;
 static struct Library *P96Base;
-struct Device *TimerBase;                       /* STATS only: the E clock for the phase times */
+SHARED struct Device *TimerBase;                      /* STATS only: the E clock for the phase times */
 static struct timerequest treq;
 
 __attribute__((used)) static const char ver[] = "$VER: Mesh 1.0 (21.12.2026)";
@@ -166,15 +168,41 @@ static void *fbmem;
 static int aga;                                 /* no Picasso96: 8 bitplanes */
 static u8 *was[3];                              /* AGA: a 32 pixel block of this buffer is not black */
 
-static void palette(void)
+static void palette_of(const u8 *p)
 {
 	static u8 last[768];                    /* what the screen has */
 	int i;
-	for (i = 0; i < 768 && pal[i] == last[i]; i++) ;
+	for (i = 0; i < 768 && p[i] == last[i]; i++) ;
 	if (i == 768) return;
 	lut[0] = 256L << 16;
-	for (i = 0; i < 768; i++) lut[1 + i] = (last[i] = pal[i]) * 0x01010101UL;
+	for (i = 0; i < 768; i++) lut[1 + i] = (last[i] = p[i]) * 0x01010101UL;
 	LoadRGB32(&scr->ViewPort, lut);
+}
+
+static int bl;                                  /* AGA without FPU: the blitter draws the list into the planes */
+static u8 lpal[2][768];                         /* the layers' palette of each list */
+static void palette(void) { if (!bl) palette_of(pal); }
+
+/* the blitter path: show the buffer of the last list (its palette with it), queue this list into buffer b */
+static int bshow = -1, blist, by0[3], by1[3], bmask[3];
+static void blitter(int b)
+{
+	const DLine *l = dl[dl_cur];
+	int n = dl_n[dl_cur], y0 = H, y1 = -1, m = 0, i;
+	bq_wait();
+	if (bshow >= 0) {
+		while (!ChangeScreenBuffer(scr, sb[bshow])) WaitTOF();
+		palette_of(lpal[blist]);
+	}
+	for (i = 0; i < n; i++) {               /* what this list will need cleared, three frames on */
+		int v = layer_value(&l[i]), a = l[i].y0 < l[i].y1 ? l[i].y0 : l[i].y1, z = (l[i].y0 < l[i].y1 ? l[i].y1 : l[i].y0) + (l[i].w > 1);
+		if (!v) continue;
+		m |= v; if (a < y0) y0 = a; if (z > y1) y1 = z;
+	}
+	layer_palette(pal, lpal[dl_cur]);
+	bq_start(sb[b]->sb_BitMap, l, n, by0[b], by1[b], bmask[b]);
+	by0[b] = y0; by1[b] = y1; bmask[b] = m;
+	bshow = b; blist = dl_cur; dl_cur ^= 1;
 }
 
 /* Copy the cells that were drawn to the card, and make them black again here. */
@@ -247,10 +275,12 @@ static void parts(long frames)                  /* STATS without FPU: ms a frame
 	}
 }
 
-static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop, int bench)
+static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop, int bench, int show)
 {
 	static struct RastPort rp;
 	static UWORD frames[DEMO_TICKS / PATTERN_TICKS];
+	static ULONG cpu[DEMO_TICKS / PATTERN_TICKS], bt[DEMO_TICKS / PATTERN_TICKS];      /* the blitter path: E clock ticks */
+	ULONG c0 = 0;
 	struct TagItem mt[] = {
 		{ TAG_P96(3), 0 }, { TAG_P96(4), 0 }, { TAG_P96(5), 8 },        /* width, height, depth */
 		{ TAG_P96(1), 1UL << 1 }, { TAG_DONE, 0 } };                    /* RGBFB_CLUT only */
@@ -272,17 +302,20 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		if (!(GfxBase->ChipRevBits0 & GFXF_AA_ALICE)) return "Mesh needs Picasso96 or AGA.";
 		aga = 1; id = LORES_KEY;
 		W = 320; H = GfxBase->DisplayFlags & PAL ? 256 : 200;
-		for (i = 0; i < 3; i++) if (!(was[i] = AllocVec(W * H / 32, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
+		bl = !fpu;
+		if (!bl) for (i = 0; i < 3; i++) if (!(was[i] = AllocVec(W * H / 32, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
 	}
 
 	smp = module_end - module;
 	if (!(chipmod = AllocMem(smp, MEMF_CHIP))) return "Not enough chip RAM for the music.";
 	CopyMem((APTR)module, chipmod, smp);
 	if (!mod_init(chipmod, smp)) return "Bad module.";
-	for (i = 0; i < (bench ? DEMO_TICKS : from * PATTERN_TICKS) && i < DEMO_TICKS; i++) mod_tick();   /* BENCH: as after the end */
-	if (!(fbmem = AllocVec((long)W * H + 16, MEMF_ANY | MEMF_CLEAR)) ||
-	    !(cell = AllocVec((long)W * H / 16, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
-	fb = (u8 *)(((ULONG)fbmem + 15) & ~15UL);
+	for (i = 0; i < (bench && !show ? DEMO_TICKS : bench ? 0 : from * PATTERN_TICKS) && i < DEMO_TICKS; i++) mod_tick();   /* BENCH: as after the end */
+	if (!bl) {                              /* the chunky buffer: not on the blitter path */
+		if (!(fbmem = AllocVec((long)W * H + 16, MEMF_ANY | MEMF_CLEAR)) ||
+		    !(cell = AllocVec((long)W * H / 16, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
+		fb = (u8 *)(((ULONG)fbmem + 15) & ~15UL);
+	}
 	blank = AllocVec(12, MEMF_CHIP | MEMF_CLEAR);
 	if (fpu == 1) { gfx_init(); scene_init(); }
 	else if (fpu) { f881_gfx_init(); f881_scene_init(); }
@@ -303,6 +336,11 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	sb[1] = AllocScreenBuffer(scr, NULL, 0);
 	sb[2] = AllocScreenBuffer(scr, NULL, 0);
 	if (!sb[0] || !sb[1] || !sb[2]) return "Not enough memory on the graphics card.";
+	if (bl) {                               /* every buffer cleared once, all its planes */
+		if (!bq_init()) return "No signal.";
+		dl_keep = 1;
+		for (i = 0; i < 3; i++) { by0[i] = 0; by1[i] = H - 1; bmask[i] = 255; }
+	}
 	InitRastPort(&rp);
 	SetAPen(&rp, 0);
 	for (i = 0; i < 3; i++) { rp.BitMap = sb[i]->sb_BitMap; RectFill(&rp, 0, 0, W - 1, H - 1); }
@@ -316,15 +354,22 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	if (TimerBase && !fpu) { sc_clock = eclock; eclock(); }
 	if (bench) {                            /* 12 fixed frames, the music stopped: the time in 20 ms ticks */
 		struct DateStamp d0, d1;
-		LONG r[2];
+		LONG r[2], mt = 0;
 		DateStamp(&d0);
 		t0 = eclock();
 		for (i = 0; i < 12; i++) {
 			long t = 300 + i * 790;
+			if (show) while (mt <= t) { mod_tick(); mt++; }    /* SHOW: the music as the PC has it at that tick */
 			if (fpu == 1) scene_draw(t); else if (fpu) f881_scene_draw(t); else soft_scene_draw(t);
-			if (aga) planar(sb[0]->sb_BitMap, was[0]); else blit(sb[0]->sb_BitMap);
+			if (bl) { b = b == 2 ? 0 : b + 1; blitter(b); }
+			else if (aga) planar(sb[0]->sb_BitMap, was[0]); else blit(sb[0]->sb_BitMap);
 			palette();
+			if (show) {                     /* each frame 4 s on the screen, for screenshots */
+				if (bl) { bq_wait(); while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF(); palette_of(lpal[blist]); }
+				Delay(200);
+			}
 		}
+		if (bl) { bq_wait(); while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF(); palette_of(lpal[blist]); }
 		sc_t[15] = eclock() - t0;
 		DateStamp(&d1);
 		r[0] = ((d1.ds_Days - d0.ds_Days) * 1440 + d1.ds_Minute - d0.ds_Minute) * 3000 + d1.ds_Tick - d0.ds_Tick; r[1] = fpu;
@@ -339,6 +384,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		int quit = 0;
 		while ((now = mod_ticks) == last)
 			if (Wait(tickmask | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) quit = 1;
+		if (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) quit = 1;     /* a slow frame never waits above */
 		while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
 			if ((m->Class == IDCMP_VANILLAKEY && m->Code == 27) || (m->Class == IDCMP_RAWKEY && m->Code == 0x59) ||  /* ESC, F10 */
 			    (m->Class == IDCMP_MOUSEBUTTONS && !(m->Code & IECODE_UP_PREFIX))) quit = 1;
@@ -347,6 +393,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		if (quit) break;
 		if (now >= DEMO_TICKS) {
 			if (!loop) break;
+			if (bl) bq_wait();
 			Disable(); mod_init(chipmod, smp); Enable();    /* the music from the top; the scene follows its ticks */
 			last = -1;
 			continue;
@@ -356,11 +403,18 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		t0 = eclock();
 		if (fpu == 1) scene_draw(now); else if (fpu) f881_scene_draw(now); else soft_scene_draw(now);
 		t1 = eclock(); ph[0] += t1 - t0; t0 = t1;
-		if (aga) planar(sb[b]->sb_BitMap, was[b]); else blit(sb[b]->sb_BitMap);
-		t1 = eclock(); ph[1] += t1 - t0; t0 = t1;
-		palette();
-		t1 = eclock(); ph[2] += t1 - t0; t0 = t1;
-		while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
+		if (bl) {
+			blitter(b);
+			t1 = eclock(); ph[1] += t1 - t0; t0 = t1;
+			cpu[now / PATTERN_TICKS] += ph[0] - c0; c0 = ph[0];
+			bt[now / PATTERN_TICKS] += bq_time();       /* the list before: near enough per pattern */
+		} else {
+			if (aga) planar(sb[b]->sb_BitMap, was[b]); else blit(sb[b]->sb_BitMap);
+			t1 = eclock(); ph[1] += t1 - t0; t0 = t1;
+			palette();
+			t1 = eclock(); ph[2] += t1 - t0; t0 = t1;
+			while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
+		}
 		if (!aga) {
 			rp.BitMap = sb[b == 2 ? 0 : b + 1]->sb_BitMap;
 			RectFill(&rp, 0, 0, W - 1, H - 1);
@@ -375,6 +429,11 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 			long t = (i + 1) * PATTERN_TICKS > last ? last + 1 - i * PATTERN_TICKS : PATTERN_TICKS;
 			a[0] = i; a[1] = frames[i] * 50L / t; a[2] = frames[i] * 500L / t % 10;
 			VPrintf((STRPTR)"pattern %2ld: %2ld.%ld frames a second\n", a);
+			if (bl && TimerBase && frames[i]) {  /* CPU and blitter ms a frame, and the estimate at 50 MHz: the CPU's part x 28/50 */
+				ULONG k = ph[4] / 1000 * frames[i], c = cpu[i] / k, d = bt[i] / k, e = c * 28 / 50 > d ? c * 28 / 50 : d;
+				a[0] = c; a[1] = d; a[2] = e ? 10000 / e : 0; a[3] = a[2] % 10; a[2] /= 10;
+				VPrintf((STRPTR)"            cpu %ld ms, blitter %ld ms: at 50 MHz %ld.%ld frames a second\n", a);
+			}
 		}
 		a[0] = drawn; a[1] = last + 1 - from * PATTERN_TICKS;
 		VPrintf((STRPTR)"%ld frames in %ld ticks of 20 ms\n", a);
@@ -393,6 +452,7 @@ static void cleanup(void)
 {
 	int i;
 	music_stop();                                   /* a no-op unless it runs */
+	if (bl) bq_wait();                              /* the blitter is done with the planes before they go */
 	if (scr && sb[0]) while (!ChangeScreenBuffer(scr, sb[0])) WaitTOF();
 	for (i = 2; i >= 0; i--) if (sb[i]) FreeScreenBuffer(scr, sb[i]);
 	if (win) CloseWindow(win);
@@ -411,7 +471,7 @@ int go(void)
 	struct Process *pr;
 	struct Message *wb = 0;
 	struct RDArgs *ra = 0;
-	LONG arg[7] = { 0, 0, 0, 0, 0, 0, 0 };
+	LONG arg[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 	const char *err = 0;
 	int rc = 20;
 
@@ -422,10 +482,10 @@ int go(void)
 	IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
 	GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
 	if (DOSBase && IntuitionBase && GfxBase) {
-		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S,BENCH/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
+		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S,BENCH/S,SHOW/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
 		else {
 			BYTE pri = pr->pr_Task.tc_Node.ln_Pri;
-			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5], arg[6] && !wb);
+			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5], arg[6] && !wb, arg[7] && !wb);
 			cleanup();
 			SetTaskPri((struct Task *)pr, pri);
 			rc = err ? 10 : 0;

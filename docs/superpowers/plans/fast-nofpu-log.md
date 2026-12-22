@@ -157,3 +157,80 @@ xfloat mood and pose terms), `place` (with the camera, 40 ms) and the integer pi
 take 40 ms). They go to Task 7, which profiles again. Without the chunky plot (72 ms, gone on AGA in
 Task 6) the CPU frame is 476 ms at 28 MHz: 267 ms at 50 MHz, 3.7 fps; the goal is 66.7 ms.
 `Mesh` 1,341,228 bytes (tables: build/pre.c 652 KB of source).
+
+## Task 6: AGA: blitter lines in layered bitplanes
+
+- `tools/layer_test` (written together with `layers.c`): 1,478 lines through `blit_setup` + `model_line`
+  (the UAE line algorithm) against a plain Bresenham with the blitter's rule: identical; plane values
+  and palette against the design table: ok. In `tools/test.sh`, with `MESH_LAYERS=1 host_xf` at
+  320x200 (every 97th tick, every line and its second line inside the screen): ok.
+- Film of the whole demo through the PC model (`make layers`): `build/layers.mp4`, 640x512, 9,600
+  frames, 192 s, 61 MB.
+- Host model at PAL 320x256 and NTSC 320x200, every 7th tick (1,372 frames each): all lines inside the
+  screen, rc 0; the NTSC frames look right.
+- Emulator e4 `Mesh NOFPU AGA SHOW` (bench ticks, each frame held 4 s) screenshots against the PC
+  model's frame (lit pixels without a counterpart, best of +-1 px offset): ticks 14 0.07 %, 18 1.63 %,
+  22 1.27 %, 26 0.46 %, 30 0.00 %, 34 0.06 %, 38 0.01 %, 42 0.57 %, 46 0.31 %, 50 0.31 %, 54 0.05 %,
+  58 0.05 %. The two over 1 % are the screenshot's 2.65x scaling (diff image: one-row shifts along
+  near-horizontal lines; no line missing or extra).
+- Quit test (e4, `Run Mesh NOFPU AGA`, `Wait 15`, `Break 2`, `Avail`, twice): no guru, Mesh ends.
+  Before the first run chip in use 21,960, fast 415,992; after run 1 and after run 2 both chip 63,520,
+  fast 419,528. **Not within 1 KB of before the first run** (+41.5 KB chip, +3.5 KB fast) but the
+  same after every run: OS state the first screen open leaves (fonts, layers, the screen mode's
+  structures), no per-run leak. Found on the way: CTRL-C was only checked while waiting for a tick, so
+  a frame slower than a tick never saw it (old bug, all copies): now checked every frame.
+- `LOOP FROM 24` for 30 s: the credits at 10 s, then the demo restarts at tick 0 (beach and hero right
+  at 22, 30 and 38 s). "Loops at least twice in 30 s" cannot happen: a loop restarts the whole 192 s
+  demo, not the pattern.
+- Memory rule: `AllocMem`/`AllocVec` in `amiga.c`: music `MEMF_CHIP` (Paula), pointer sprite `blank`
+  12 bytes `MEMF_CHIP|MEMF_CLEAR` (sprite DMA), `was[]` `MEMF_ANY` (only the FPU AGA path),
+  `fbmem` and `cell` `MEMF_ANY` (not allocated on the blitter path), bitplanes from
+  `OpenScreen`/`AllocScreenBuffer` (OS, chip). Draw lists, the `bltnode` and the queue state are static
+  data; `Mesh` has no chip hunk (`hunktool info`: CODE, DATA, DATA, BSS, none CHIP). The CPU never
+  writes the bitplanes: the clear is a blitter D-only blit per plane over the rows the list two frames
+  before drew.
+- `Mesh BENCH STATS NOFPU AGA` (blitter path): **280/50 s, 465.7 ms a frame** (Task 5: 329/50 s,
+  548.5 ms, chunky plot + c2p). The chunky plot is gone, but `camera+place` went from 40 to 114 ms:
+  the QBlit interrupts land in the first part of the scene. 1,062 blits a bench frame (931 lines;
+  host count): about 57-70 us, 1,600-2,000 cycles at 28 MHz, per blit for the interrupt and
+  graphics.library's queue. Kept as the plan says; Task 7 looks at it.
+- Full demo, `STATS NOFPU AGA` (28 MHz e4; cpu = scene time a frame incl. the blit interrupts,
+  blitter = the list's start to its end, both measured; 50 MHz = 10000 / max(cpu x 28/50, blitter)):
+
+  | pattern | fps 28 MHz | cpu ms | blitter ms | fps 50 MHz est. |
+  |---|---|---|---|---|
+  | 0 | 4.8 | 196 | 47 | 9.1 |
+  | 1 | 5.4 | 173 | 31 | 10.4 |
+  | 2 | 4.6 | 203 | 36 | 8.8 |
+  | 3 | 3.1 | 307 | 49 | 5.8 |
+  | 4 | 2.6 | 369 | 68 | 4.8 |
+  | 5 | 2.6 | 346 | 72 | 5.1 |
+  | 6 | 2.8 | 341 | 41 | 5.2 |
+  | 7 | 2.3 | 404 | 64 | 4.4 |
+  | 8 | 1.4 | 570 | 134 | 3.1 |
+  | 9 | 1.5 | 530 | 92 | 3.3 |
+  | 10 | 1.5 | 569 | 97 | 3.1 |
+  | 11 | 1.1 | 613 | 103 | 2.9 |
+  | 12 | 1.5 | 527 | 106 | 3.3 |
+  | 13 | 3.1 | 307 | 52 | 5.8 |
+  | 14 | 3.2 | 289 | 44 | 6.2 |
+  | 15 | 2.9 | 318 | 56 | 5.6 |
+  | 16 | 1.8 | 511 | 121 | 3.4 |
+  | 17 | 1.6 | 505 | 107 | 3.5 |
+  | 18 | 1.8 | 513 | 144 | 3.4 |
+  | 19 | 1.6 | 559 | 114 | 3.1 |
+  | 20 | 1.3 | 693 | 133 | 2.5 |
+  | 21 | 1.0 | 730 | 163 | 2.4 |
+  | 22 | 1.5 | 585 | 133 | 3.0 |
+  | 23 | 1.6 | 515 | 112 | 3.4 |
+  | 24 | 1.6 | 530 | 120 | 3.3 |
+
+  456 frames in 9,579 ticks. Parts (ms a frame): camera+place 100.4, seaside+maps 50.5, links 49.2,
+  nodes 48.1, mills+cities 41.9, outlines+grid 22.7, labels 12.9, polder 11.7, figures 10.5, words 7.5,
+  pings 7.1, palette 6.4, sky 4.3, space 3.6, lights 1.1; to the screen (wait + start) 23.
+  Every pattern is CPU-bound (cpu x 28/50 > blitter everywhere). The blitter column is wall time and
+  holds the per-blit interrupt latency too (CPU-speed dependent), so the chip's own share is less.
+  (First full run read 0 ms blitter: `bq_time` was read after the next list had started; it now keeps
+  the time of the list before.)
+- `tools/test.sh`: all ok (99 frames soft vs float median 0.00 %, worst 1.38 %; layers ok);
+  `tools/baseline.sh check`: ok.
