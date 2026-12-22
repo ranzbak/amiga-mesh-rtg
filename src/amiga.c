@@ -234,7 +234,7 @@ static ULONG eclock(void)
 	return v.ev_lo;
 }
 
-static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop)
+static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop, int bench)
 {
 	static struct RastPort rp;
 	static UWORD frames[DEMO_TICKS / PATTERN_TICKS];
@@ -266,7 +266,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	if (!(chipmod = AllocMem(smp, MEMF_CHIP))) return "Not enough chip RAM for the music.";
 	CopyMem((APTR)module, chipmod, smp);
 	if (!mod_init(chipmod, smp)) return "Bad module.";
-	for (i = 0; i < from * PATTERN_TICKS && i < DEMO_TICKS; i++) mod_tick();
+	for (i = 0; i < (bench ? DEMO_TICKS : from * PATTERN_TICKS) && i < DEMO_TICKS; i++) mod_tick();   /* BENCH: as after the end */
 	if (!(fbmem = AllocVec((long)W * H + 16, MEMF_ANY | MEMF_CLEAR)) ||
 	    !(cell = AllocVec((long)W * H / 16, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
 	fb = (u8 *)(((ULONG)fbmem + 15) & ~15UL);
@@ -299,6 +299,21 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	if (i < 0) return "No signal.";
 	tickmask = 1UL << i;
 	SetTaskPri(me, 5);
+	if (bench) {                            /* 12 fixed frames, the music stopped: the time in 20 ms ticks */
+		struct DateStamp d0, d1;
+		LONG r[2];
+		DateStamp(&d0);
+		for (i = 0; i < 12; i++) {
+			long t = 300 + i * 790;
+			if (fpu == 1) scene_draw(t); else if (fpu) f881_scene_draw(t); else soft_scene_draw(t);
+			if (aga) planar(sb[0]->sb_BitMap, was[0]); else blit(sb[0]->sb_BitMap);
+			palette();
+		}
+		DateStamp(&d1);
+		r[0] = ((d1.ds_Days - d0.ds_Days) * 1440 + d1.ds_Minute - d0.ds_Minute) * 3000 + d1.ds_Tick - d0.ds_Tick; r[1] = fpu;
+		VPrintf((STRPTR)"bench: 12 frames in %ld/50 s (fpu %ld)\n", r);
+		return 0;
+	}
 	if (!music_start()) return "Both CIA-B timers are in use.";
 	if (stats && !OpenDevice((STRPTR)TIMERNAME, UNIT_ECLOCK, &treq.tr_node, 0)) TimerBase = treq.tr_node.io_Device;
 
@@ -378,7 +393,7 @@ int go(void)
 	struct Process *pr;
 	struct Message *wb = 0;
 	struct RDArgs *ra = 0;
-	LONG arg[6] = { 0, 0, 0, 0, 0, 0 };
+	LONG arg[7] = { 0, 0, 0, 0, 0, 0, 0 };
 	const char *err = 0;
 	int rc = 20;
 
@@ -389,10 +404,10 @@ int go(void)
 	IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
 	GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
 	if (DOSBase && IntuitionBase && GfxBase) {
-		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
+		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S,BENCH/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
 		else {
 			BYTE pri = pr->pr_Task.tc_Node.ln_Pri;
-			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5]);
+			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5], arg[6] && !wb);
 			cleanup();
 			SetTaskPri((struct Task *)pr, pri);
 			rc = err ? 10 : 0;
