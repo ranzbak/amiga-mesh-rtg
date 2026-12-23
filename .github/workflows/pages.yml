@@ -1,0 +1,28 @@
+# Every push to main that changes html/: publish it as https://ranzbak.github.io/amiga-mesh-rtg/
+# Needs once: Settings, Pages, Source: GitHub Actions. html/mesh.js is committed; make web renews it.
+name: pages
+on:
+  push:
+    branches: [main]
+    paths: ['html/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: html
+      - id: deploy
+        uses: actions/deploy-pages@v4

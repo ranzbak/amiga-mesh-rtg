@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesh, an Amiga demo</title>
+<meta name="description" content="A lonely mesh node in the dunes of The Hague sends a ping. A three minute wireframe demo for the Amiga, running in your browser.">
+<style>
+	html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden; }
+	body { font: 16px/1.5 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace; }
+	canvas { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+	main { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start;
+	       gap: 1rem; padding: clamp(1.25rem, 5vw, 4rem); box-sizing: border-box; overflow: auto;
+	       background: linear-gradient(to top, #000 15%, transparent 75%); }
+	main[hidden] { display: none; }
+	h1 { margin: 0; font-size: clamp(2.5rem, 9vw, 6rem); line-height: 1; font-weight: 400; letter-spacing: .08em; }
+	p { margin: 0; max-width: 34rem; color: #bbb; }
+	small { color: #999; font-size: .8rem; }
+	a { color: inherit; }
+	button { font: inherit; color: #fff; background: #000; border: 1px solid #fff; padding: .7rem 1.6rem; cursor: pointer; }
+	button:hover { background: #fff; color: #000; }
+	button:disabled { color: #999; border-color: #999; background: #000; cursor: default; }
+	:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+	.playing { cursor: none; }
+</style>
+</head>
+<body>
+<canvas id="screen" role="img" aria-label="The demo: white wireframe on black"></canvas>
+<main id="intro">
+	<h1>MESH</h1>
+	<p>A lonely mesh node in the dunes of The Hague sends a ping. Three minutes of wireframe, made for the Amiga. With sound; the picture flashes on the beat.</p>
+	<button id="play" disabled>Loading</button>
+	<small>Space: pause &nbsp; F: full screen &nbsp; Esc: stop<br>
+	Idea: Ranzbak. Code and music: Kloot. <a href="https://github.com/ranzbak/amiga-mesh-rtg">The Amiga version and the source</a></small>
+</main>
+<script src="mesh.js"></script>
+<script>
+'use strict';
+const RATE = 48000, FPS = 50;
+const $ = id => document.getElementById(id), canvas = $('screen'), play = $('play'), intro = $('intro');
+let web, g, image, W, H, TICKS, music, ctx, source, start = 0, last = -1, running = false;
+
+function draw(t) {
+	image.data.set(new Uint8Array(web.memory.buffer, web.web_frame(t), W * H * 4));
+	g.putImageData(image, 0, 0);
+}
+function idle() {                       /* the start page: a picture from the demo behind the text */
+	web.web_init(); draw(7000);
+	intro.hidden = false; document.body.classList.remove('playing');
+}
+function render() {                     /* the whole module, once */
+	const buf = new AudioBuffer({ numberOfChannels: 2, length: TICKS * RATE / FPS, sampleRate: RATE }), n = RATE / FPS;
+	const l = buf.getChannelData(0), r = buf.getChannelData(1);
+	web.web_init();
+	for (let t = 0; t < TICKS; t++) {
+		const s = new Float32Array(web.memory.buffer, web.web_audio(), 2 * n);
+		l.set(s.subarray(0, n), t * n); r.set(s.subarray(n), t * n);
+	}
+	return buf;
+}
+function stop() {
+	if (!running) return;
+	running = false; source.onended = null; source.stop(); ctx.close();
+	play.textContent = 'Play again'; idle(); play.focus();
+}
+function frame() {                      /* the picture follows the music: a slow machine drops frames */
+	if (!running) return;
+	const t = Math.floor((ctx.currentTime - start - (ctx.outputLatency || 0)) * FPS);
+	if (t >= TICKS) return stop();
+	if (t > last) draw(last = t);
+	requestAnimationFrame(frame);
+}
+play.onclick = async () => {
+	if (running) return;
+	running = true; play.disabled = true;
+	ctx = new AudioContext();       /* here: a browser gives sound only after a click */
+	music = music || render();
+	await ctx.resume();
+	web.web_init(); last = -1;
+	source = new AudioBufferSourceNode(ctx, { buffer: music }); source.connect(ctx.destination);
+	start = ctx.currentTime + .1; source.start(start);
+	intro.hidden = true; play.disabled = false; document.body.classList.add('playing');
+	frame();
+};
+function pause() { if (running) ctx.state === 'running' ? ctx.suspend() : ctx.resume(); }
+function full() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.(); }
+addEventListener('keydown', e => {
+	if (e.ctrlKey || e.metaKey || e.altKey) return;
+	if (e.key === 'f' || e.key === 'F') full();
+	else if (running && e.key === ' ') { e.preventDefault(); pause(); }
+	else if (e.key === 'Escape') stop();
+});
+canvas.onclick = pause;
+canvas.ondblclick = full;
+
+(async () => {
+	try {
+		const bytes = Uint8Array.from(atob(MESH_WASM), c => c.charCodeAt(0));
+		web = (await WebAssembly.instantiate(bytes)).instance.exports;
+		TICKS = web.web_ticks(); canvas.width = W = web.web_width(); canvas.height = H = web.web_height();
+		g = canvas.getContext('2d', { alpha: false }); image = g.createImageData(W, H);
+		idle(); play.textContent = 'Play'; play.disabled = false;
+	} catch (e) { console.error(e); play.textContent = 'This browser cannot run the demo'; }
+})();
+</script>
+</body>
+</html>

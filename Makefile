@@ -88,6 +88,14 @@ build/layers.mp4: build/host_xf music/mesh.mod
 	  -f image2pipe -framerate 50 -c:v ppm -i - -f libopenmpt -i music/mesh.mod -vf scale=640:512:flags=neighbor \
 	  -c:v libx264 -threads 2 -preset veryfast -crf 17 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest $@
 
+# the demo for a web page: html/ is complete, copy it to a web server. Needs clang 19 or newer and wasm-ld
+CLANG  ?= clang
+web: html/mesh.js
+html/mesh.js: src/web.c src/gfx.c src/scene.c src/player.c music/mesh.mod $(HDR) | build
+	$(CLANG) --target=wasm32 -std=c2x -O3 -ffast-math -mbulk-memory -nostdlib -ffreestanding -Wno-attributes \
+	  -Wl,--no-entry -Wl,-z,stack-size=1048576 $(filter %.c,$^) -o build/mesh.wasm
+	(printf 'const MESH_WASM = "'; base64 -w0 build/mesh.wasm; echo '";') > $@.tmp && mv $@.tmp $@
+
 # packed with Shrinkler (askeksa/Shrinkler 17cff11): it takes the command line (-c), merges the hunks (-h)
 # and flashes the background (-f DFF180) while it unpacks; it must fit a floppy with room to spare
 SHRINKLER ?= Shrinkler
@@ -117,4 +125,4 @@ build:
 	mkdir -p $@
 clean:
 	rm -rf build Mesh Mesh.info Mesh.zip Mesh.packed Mesh.adf
-.PHONY: all preview layers dist test clean
+.PHONY: all web preview layers dist test clean

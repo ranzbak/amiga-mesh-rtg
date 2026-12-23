@@ -6,6 +6,9 @@ A three minute wireframe demo for the Amiga with a 68040 or 68060 and a
 Picasso96 graphics card, made for the OpenAARS Minimig. A 68020 or 68030, with
 or without a 68881/68882, and a plain AGA Amiga work too, slower.
 
+**[Play it in your browser](https://ranzbak.github.io/amiga-mesh-rtg/)** (with sound), or run it on an Amiga:
+see [Quick start](#quick-start).
+
 ![Six moments from the demo: the first friend, the Netherlands, Europe, alone, the globe, everyone together](docs/screenshot.png)
 
 ## Introduction
@@ -79,6 +82,16 @@ extension for VSCode:
     make test               # checks on the PC
     make preview            # build/mesh.mp4, the whole demo with its music
     make -B preview SIZE="1280 720"
+
+The demo for a web page needs clang 19 or newer with its `wasm-ld`:
+
+    sudo apt install clang lld
+    make web                # html/mesh.js, the engine and the music as WebAssembly
+
+`html/` is then complete: copy `index.html` and `mesh.js` to any web server, or
+open `index.html` from the disk. `make web CLANG=clang-21` picks another clang.
+Commit `html/mesh.js` after a change to the demo: `.github/workflows/pages.yml`
+publishes `html/` on GitHub Pages at every push to main.
 
 Another place for the compiler: `make TOOLS=/path/to/bin/linux` (the folder
 with `elf2hunk` and `opt/`). ffmpeg must have libopenmpt, as Ubuntu's has.
