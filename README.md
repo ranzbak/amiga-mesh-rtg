@@ -27,9 +27,10 @@ Idea: Ranzbak. Code and music: Kloot.
 
 | part | needed |
 |---|---|
-| CPU | 68040 or 68060 with FPU. A 68020 or 68030 with a 68881/68882 has its own copy of the engine: in FS-UAE a 68030 at 28 MHz with a 68882 shows 1.4 to 4.6 frames a second on AGA. Without FPU Mesh does its sums in integers and the blitter draws the lines on AGA: 1.6 to 6.9 frames a second on a 68030 at 28 MHz in FS-UAE (an estimated 2.9 to 12.3 at 50 MHz) |
+| CPU | 68020 or better. Full speed on a 68040 or 68060 with FPU. A 68020 or 68030 with a 68881/68882 has its own copy of the engine: in FS-UAE a 68030 at 28 MHz with a 68882 shows 1.4 to 4.6 frames a second on AGA. Without FPU Mesh does its sums in integers and on AGA the blitter draws the lines into 4 bitplanes: 1.8 to 7.1 frames a second on a 68030 at 28 MHz in FS-UAE, 2.4 to 10.4 with `LOWDETAIL`. How fast a real 68030 at 50 MHz is has not been measured: FS-UAE barely speeds up past 28 MHz |
 | Graphics | a card or core with Picasso96, and a 640x480 mode in 8 bit (1280x720 for `HIRES`); without one, the AGA chipset at 320x256 (320x200 on NTSC) |
-| Chip RAM | 280 KB free, for the music |
+| Chip RAM | free: 280 KB with Picasso96 (the music), 400 KB on AGA without FPU, 520 KB on AGA with FPU (the music and three screens) |
+| Other RAM | about 2 MB free with Picasso96, 1.7 MB on AGA; the packed Mesh (in `Mesh.zip` and on `Mesh.adf`) takes 2.2 MB while it unpacks. So it needs fast RAM: on an A1200 with only its 2 MB of chip RAM Mesh stops with a message (tried in FS-UAE) |
 | Kickstart | 3.0 or newer |
 
 It was written for the OpenAARS Minimig, an FPGA Amiga with a 68040 core and
@@ -45,7 +46,7 @@ FS-UAE, with an emulated 68040 and its Picasso96 card (`uaegfx`).
 
 Or boot `Mesh.adf` (also on the releases page, or `make Mesh.adf`): write it to
 a floppy, or put it in an emulator's drive. Mesh starts by itself; loading and
-unpacking take about 80 s on a 68030 at 28 MHz, while the screen flickers.
+unpacking take about 85 s on a 68030 at 28 MHz, while the screen flickers.
 
 ESC, F10, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 
@@ -61,7 +62,7 @@ ESC, F10, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 | `AGA` | use the AGA chipset, also when Picasso96 is there |
 | `LOOP` | play the demo again and again, until it is ended |
 | `OSAGA` | on AGA, leave the system running (by default Mesh takes the machine over while it plays and gives it back at the end) |
-| `LOWDETAIL` | without FPU: draw about half the lines (coarser outlines, rims, waves, mills, links and figures, the nodes without back faces, names only while new), for 30 % more frames |
+| `LOWDETAIL` | without FPU: draw about half the lines (coarser outlines, rims, waves, mills, links and figures, the nodes without back faces, names only while new), for about 40 % more frames |
 
 ## Build
 
