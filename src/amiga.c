@@ -27,6 +27,7 @@
 void soft_gfx_init(void), soft_scene_init(void), soft_scene_draw(long);   /* built without FPU */
 void f881_gfx_init(void), f881_scene_init(void), f881_scene_draw(long);   /* built for a 68881/68882 */
 extern unsigned long (*sc_clock)(void), sc_t[20];                         /* STATS: the soft copy's parts */
+extern int sc_lod;                                                          /* LOWDETAIL: the soft copy draws about half the lines */
 
 #define custom ((volatile struct Custom *)0xdff000)
 #define ciaa   ((volatile struct CIA *)0xbfe001)
@@ -506,6 +507,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	static struct RastPort rp;
 	static UWORD frames[DEMO_TICKS / PATTERN_TICKS];
 	static ULONG cpu[DEMO_TICKS / PATTERN_TICKS], bt[DEMO_TICKS / PATTERN_TICKS];      /* the blitter path: E clock ticks */
+	static ULONG pp[DEMO_TICKS / PATTERN_TICKS][17], s0[17];       /* STATS without FPU: the parts per pattern */
 	ULONG c0 = 0;
 	struct TagItem mt[] = {
 		{ TAG_P96(3), 0 }, { TAG_P96(4), 0 }, { TAG_P96(5), 8 },        /* width, height, depth */
@@ -667,6 +669,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		b = b == 2 ? 0 : b + 1;                 /* the card cleared this one a frame ago */
 		t0 = eclock();
 		if (fpu == 1) scene_draw(now); else if (fpu) f881_scene_draw(now); else soft_scene_draw(now);
+		if (!fpu && stats) for (i = 0; i < 17; i++) { pp[now / PATTERN_TICKS][i] += sc_t[i] - s0[i]; s0[i] = sc_t[i]; }
 		t1 = eclock(); ph[0] += t1 - t0; t0 = t1;
 		if (bl) {
 			blitter(b);
@@ -701,6 +704,11 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 				ULONG k = ph[4] / 1000 * frames[i], c = cpu[i] / k, d = bt[i] / k, e = c * 28 / 50 > d ? c * 28 / 50 : d;
 				a[0] = c; a[1] = d; a[2] = e ? 10000 / e : 0; a[3] = a[2] % 10; a[2] /= 10;
 				VPrintf((STRPTR)"            cpu %ld ms, blitter %ld ms: at 50 MHz %ld.%ld frames a second\n", a);
+				if (!fpu) {                     /* ms a frame in each part, in parts()'s order */
+					PutStr((STRPTR)"            parts");
+					for (c = 0; c < 17; c++) { a[0] = pp[i][c] / k; VPrintf((STRPTR)" %ld", a); }
+					PutStr((STRPTR)"\n");
+				}
 			}
 		}
 		a[0] = drawn; a[1] = last + 1 - from * PATTERN_TICKS;
@@ -743,7 +751,7 @@ int go(void)
 	struct Process *pr;
 	struct Message *wb = 0;
 	struct RDArgs *ra = 0;
-	LONG arg[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	LONG arg[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	const char *err = 0;
 	int rc = 20;
 
@@ -754,9 +762,10 @@ int go(void)
 	IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
 	GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
 	if (DOSBase && IntuitionBase && GfxBase) {
-		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S,BENCH/S,SHOW/S,OSAGA/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
+		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S,BENCH/S,SHOW/S,OSAGA/S,LOWDETAIL/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
 		else {
 			BYTE pri = pr->pr_Task.tc_Node.ln_Pri;
+			sc_lod = arg[9] != 0;
 			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5], arg[6] && !wb, arg[7] && !wb, arg[8]);
 			cleanup();
 			SetTaskPri((struct Task *)pr, pri);

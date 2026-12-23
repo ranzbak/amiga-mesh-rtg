@@ -28,7 +28,7 @@ You need:
 Copy the Mesh drawer to any place and double-click the icon in it, or
 start it from a Shell:
 
-    Mesh [HIRES] [STATS] [FROM <pattern>] [NOFPU] [AGA] [LOOP] [OSAGA]
+    Mesh [HIRES] [STATS] [FROM <pattern>] [NOFPU] [AGA] [LOOP] [OSAGA] [LOWDETAIL]
 
     HIRES    1280x720 in place of 640x480
     STATS    print the frame rate of every part at the end, and where
@@ -39,6 +39,7 @@ start it from a Shell:
     LOOP     play it again and again, until it is ended
     OSAGA    on AGA, leave the system running (by default Mesh takes
              the machine over while it plays, and gives it back)
+    LOWDETAIL  without FPU: about half the lines, for more frames
 
 Mesh.adf is a floppy that boots into the demo: no Workbench needed.
 Loading and unpacking take about 80 s on a 68030 at 28 MHz.

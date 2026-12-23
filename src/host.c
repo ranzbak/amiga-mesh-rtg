@@ -11,6 +11,7 @@
 #include "scene.h"
 #ifdef XF                                       /* host_xf: the copy without FPU; MESH_LAYERS: through the AGA layers */
 #include "layers.h"
+extern int sc_lod;                              /* MESH_LOD set: the scene's LOWDETAIL */
 #endif
 
 static void audio(void)
@@ -44,6 +45,7 @@ int main(int argc, char **argv)
 	long n, i, from, to, step, raw = getenv("MESH_RAW") != 0;
 #ifdef XF
 	int layers = getenv("MESH_LAYERS") != 0;
+	sc_lod = getenv("MESH_LOD") != 0;
 #endif
 
 	if (argc < 3 || !f || !mod_init(mod, fread(mod, 1, sizeof mod, f))) return 1;

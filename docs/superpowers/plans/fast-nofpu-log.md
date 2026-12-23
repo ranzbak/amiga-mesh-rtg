@@ -900,3 +900,105 @@ per pattern -10 to -25 %; cpu -1 to -6 % (fewer planes to clear, set up and wait
 
 `BENCH NOFPU AGA`: 198 -> 193, 193/50 s. `tools/test.sh` (new `layer_test` cases for the values and
 the palette) and `baseline.sh check`: ok.
+
+Paul confirmed A afterwards (no B needed). How the old hues and levels go onto A's 16 colours
+(`layer_palette()`, `layers.c`): the priority is the palette's, value 4-15 (a node bit) shows the node
+colour of its pair of node bits, else 2-3 (the link bit) the link colour, else 1 the map grey, 0 black.
+- map (value 1): GREY at the mean level of the frame's map lines;
+- links (2, 3): RED level 14 when red link lines are more than twice the others (the confusion), else
+  TEAL at level 12 if the links' mean level is 9 or more, else 7;
+- nodes, text, logos, figures: the frame's lines are counted per hue; the white group (GREY, TEXT,
+  SEA, LAND, CITY, TEAR) is value 8 (TEXT level 13), the most used other hue is value 4 (that hue,
+  level 13), the second most used is value 12 (that hue, level 13), every further hue goes to value 4
+  (drawn in the main hue). Without any coloured hue everything is white. The levels (fades) of single
+  node lines are not kept: a node line is on or off.
+Screenshots 8 planes | A, the PC model at the same ticks: `$S/p4/cmpA_p{0,6,11,21,24}.png`.
+
+## STATS: the parts per pattern
+
+`STATS` without FPU now prints, under each pattern, the ms a frame of every part (in `parts()`'s order:
+sky, space, lights, camera+place, seaside+maps, outlines+grid, polder, mills+cities, figures, links,
+pings, nodes, words, palette, plot, -, labels). CPU minus the parts is `blitter()`: the CPU feeding the
+list to the blitter (it waits on every blit). 4 planes, e4, ms a frame:
+
+| pattern | cpu | camera+place | seaside | outlines+grid | mills+cities | figures | links | nodes | labels | feed |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 162 | 21 | 71 | 0 | 0 | 0 | 4 | 8 | 0 | 32 |
+| 8 | 407 | 31 | 0 | 73 | 12 | 15 | 52 | 77 | 50 | 73 |
+| 11 | 540 | 28 | 0 | 122 | 0 | 18 | 60 | 64 | 82 | 123 |
+| 16 | 404 | 28 | 19 | 6 | 178 | 0 | 27 | 32 | 1 | 78 |
+| 20 | 487 | 27 | 0 | 36 | 0 | 36 | 134 | 35 | 57 | 93 |
+| 21 | 556 | 41 | 0 | 67 | 0 | 88 | 85 | 96 | 14 | 102 |
+| 24 | 425 | 31 | 70 | 0 | 0 | 1 | 55 | 126 | 1 | 85 |
+
+(all patterns: `$S/lod/stats_pp.txt`). Lines a frame per part from the PC model (`$S/lod/parts.c`):
+pattern 11 1763 lines (outlines+grid 622, labels 463, nodes 247), pattern 16 1081 (mills+cities 736),
+pattern 24 1125 (nodes 425, seaside 294, links 195). 15 frames a second at 50 MHz needs 119 ms of CPU
+at 28 MHz; camera+place alone is 21-41 ms of it, the feed 0.07 ms a line.
+
+## Streaming precomputed data: computed, not built
+
+The budget: Mesh.packed about 563 KB, ADF room about 300 KB, 20 KB kept: about 280 KB, all of it.
+- Screen coordinates or the draw list per tick (9,600 ticks): 115-172 MB. The static points' view
+  coordinates per tick: 128 MB. Neither fits, by 400 times.
+- What is left that is a pure function of the tick and small is camera+place: per node and tick 11
+  values (feet, fades, age, size, joy, tip), 55 nodes: 11.6 MB a demo; at keyframes every 8 ticks
+  1.45 MB; only the posed nodes in patterns 8-12 and 16-24 about 384 KB raw, about 150 KB packed
+  (estimate). It would save at most what place() takes there: camera+place is 27-41 ms, of which
+  about 21 ms is also there with no node posed (patterns 0-1), so 7-20 ms of 400-556 ms: 2-4 %. And
+  the poses sway at up to 11 rad/s, 8 ticks apart is too far to interpolate them linearly.
+Choice: not built. Half the floppy's room for 2-4 % is the wrong trade; the frame is the line count
+(lines x the scene's cost per line + 0.07 ms a line to feed the blitter), which LOWDETAIL cuts.
+
+## LOWDETAIL: less detail, behind a switch
+
+Every pattern was under 15 frames a second at the 50 MHz estimate, so it touches all 25. `LOWDETAIL`
+was a compile time define for a look; it is now Mesh's option (`Mesh LOWDETAIL`, `sc_lod` in the soft
+copy, `MESH_LOD` for `host_xf`), off by default. Only the copy without FPU looks at it (`LOD` stays 0
+in the float and 68881 builds: `baseline.sh check` ok). What it leaves out, per part:
+
+| part | dropped | where it counts (patterns) |
+|---|---|---|
+| outlines (Holland, Europe, world) | every second point of a run (its ends kept) | 8-12, 17, 18, 21 |
+| 5 and 15 degree grids | every second line (as before) | 8-12, 17-21 |
+| Earth's rim, stars | every second rim point (32 of 64), half the stars | 11, 12, 18-21 |
+| lights (the dots) | one link to a neighbour instead of two | 19-21 |
+| seaside | 6 of 11 wave rows with 13 of 25 points, 3 of 6 dune rows with 14 of 27, 11 of 22 grasses | 0-2, 13-15, 22-24 |
+| polder | every second long ditch | 2-7, 13-16 |
+| mills, cities | a three sided tower, no slats on the sails; 3 of a city's 6 houses | 3-7, 12, 13-16, 22 |
+| figures (zoo, landmarks, rocket) | every second point of a stroke, its ends kept | 8-12, 17-21 |
+| big heart | 12 of 24 points a ring | 19-20 |
+| links | the level of detail allows 2 px and 16 px off (not 1 and 8), a world link 7 segments; one packet on a bad link, not 3 | all with links |
+| pings | every second point of the rings and waves | 0-2, 8-12, 17-20 |
+| nodes | no back face and depth edges, an eye is one stroke, the mouth 3 segments, the beat's tip a + | all |
+| names | only while new (coloured, age < .4); the grey names go | 4-11, 19, 20 |
+
+Kept: the faces (a version that hid them under 10 px took the hero's heart with it), the hearts, the
+"?", the words and logos, the title. Lines a frame (PC model): 39-63 % of the full set.
+
+Speed (e4, whole demo `STATS NOFPU AGA LOWDETAIL`): 662 -> 928 frames; scene 243 -> 177 ms a frame, to the
+screen 47 -> 29. CPU falls less than the lines (camera+place, 21-41 ms, and the per object set up stay).
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fps at 28 MHz, LOWDETAIL | 9.7 | 10.4 | 9.3 | 6.2 | 5.7 | 4.8 | 6.1 | 4.6 | 3.3 | 3.5 | 3.3 | 2.9 | 2.9 | 6.1 | 6.5 | 5.8 | 3.5 | 3.5 | 3.6 | 3.5 | 2.8 | 2.4 | 2.9 | 3.2 | 3.1 |
+| cpu ms, 4 planes | 162 | 138 | 162 | 222 | 260 | 258 | 206 | 279 | 407 | 422 | 455 | 540 | 432 | 231 | 216 | 235 | 404 | 376 | 366 | 373 | 487 | 556 | 443 | 417 | 425 |
+| cpu ms, LOWDETAIL | 102 | 95 | 107 | 159 | 176 | 205 | 163 | 216 | 295 | 278 | 305 | 333 | 321 | 164 | 155 | 168 | 283 | 289 | 274 | 289 | 340 | 407 | 331 | 315 | 318 |
+| fps 50 MHz est., 4 planes | 11.1 | 12.9 | 11.1 | 8.0 | 6.8 | 6.9 | 8.6 | 6.4 | 4.4 | 4.2 | 3.9 | 3.3 | 4.1 | 7.7 | 8.3 | 7.6 | 4.4 | 4.7 | 4.9 | 4.8 | 3.6 | 3.2 | 4.0 | 4.2 | 4.2 |
+| fps 50 MHz est., LOWDETAIL | 17.5 | 18.8 | 16.9 | 11.2 | 10.2 | 8.7 | 10.9 | 8.3 | 6.0 | 6.4 | 5.8 | 5.3 | 5.5 | 10.9 | 11.6 | 10.6 | 6.3 | 6.2 | 6.5 | 6.2 | 5.2 | 4.4 | 5.4 | 5.6 | 5.6 |
+
+`BENCH NOFPU AGA`: 194/50 s without the switch (193 before: the switch costs nothing), 140/50 s with it.
+Patterns 0-2 pass 15; the rest stay at 4.4-11.6. To reach 15 the heavy patterns (8-12, 16-24) need
+their CPU at 119 ms, 2.3-3.4 times less than LOWDETAIL leaves; that is not less detail any more but
+another picture. Left: the per object cost that does not scale with lines (camera+place 21-41 ms; the
+xfloat in crowd(), bigheart(), label(), place()), the feed (0.07 ms a line, the copper could take it),
+and the e4 caveat above (its fast RAM is Zorro III in cycle exact mode; a real 50 MHz card may do
+better).
+
+Pictures: full | LOWDETAIL, PC model, patterns 0, 4, 6, 8, 11, 16, 20, 21, 24:
+`$S/lod/stills2/lod_p*.png`. Film of the whole demo, full | LOWDETAIL side by side, 25 frames a
+second, with the music: `$S/lod/lowdetail_full_vs_lod.mp4` (1280x512, 192 s). The node colours can
+differ between the two: A's palette votes on the frame's node lines, and LOWDETAIL changes the count.
+
+Sizes: Mesh 1,407,836 bytes, Mesh.packed 563,520, Mesh.adf free 325,632 (318 KB). `tools/test.sh` and
+`baseline.sh check`: ok.

@@ -481,10 +481,13 @@ static void poly(const real (*c)[2], int n, int hue, real lvl)
 }
 #endif
 
-/* LOWDETAIL (off; for a look first): without FPU fewer link segments, every second point of the Europe
-   and world maps, every second line of the 5 and 15 degree grids, half the stars */
-#if defined(SOFT) && defined(LOWDETAIL)
-#define LOD 1
+/* LOWDETAIL (Mesh's switch, off by default; sc_lod = 1): without FPU about half the lines: every second
+   point of the outlines and of the Earth's rim, every second line of the 5 and 15 degree grids, half the
+   stars, half the link segments, three of a city's six houses, thinner mills, waves and dunes, the nodes
+   without their back faces, the names gone once they are grey */
+#ifdef SOFT
+extern "C" { SHARED int sc_lod = 0; }
+#define LOD sc_lod
 #else
 #define LOD 0
 #endif
@@ -524,6 +527,7 @@ static void outliner(int t, int horizon, int hue, real lvl)
 		P2i a = { 0, 0, 0, 0 }, b;
 		int i, n = pre_vis[k].count, f = 0, g;
 		for (i = 0; i < n; i++, v++, a = b, f = g) {
+			if (LOD && (i & 1) && i + 1 < n) { b = a; g = f; continue; }
 			g = horizon ? vissi(*v) : 65536;
 			if (g > 0) b = proji(wobblei(vi(*v))); else b = a;
 			if (i && f > 0 && g > 0) linepi(a, b, hue, mul16(l8, f < g ? f : g));
@@ -602,7 +606,7 @@ static void space(real lvl)
 		xr[0] = km16(x.x * r); xr[1] = km16(x.y * r); xr[2] = km16(x.z * r);
 		yr[0] = km16(y.x * r); yr[1] = km16(y.y * r); yr[2] = km16(y.z * r);
 		pen = k ? 1 : 2 + 1.5f * eKick;
-		for (i = 0; i <= 64; i++, p = q) {
+		for (i = 0; i <= 64; i += 1 + LOD, p = q) {
 			q = lo((mulhi(xr[0], rimi[i][0]) + mulhi(yr[0], rimi[i][1])) << 2, (mulhi(xr[1], rimi[i][0]) + mulhi(yr[1], rimi[i][1])) << 2,
 			       (mulhi(xr[2], rimi[i][0]) + mulhi(yr[2], rimi[i][1])) << 2);
 			if (i) linepi(p, q, k ? TEAL : BLUE, l8);
@@ -675,7 +679,7 @@ static void lights(real lvl)
 		line2i(q[i].x - z16, q[i].y, q[i].x + z16, q[i].y, i % 11 + 1, (mul16(l8 * 14, f[i]) + 128) >> 8, p16);
 	}
 	layer = LY_LINK;
-	for (i = 0; i < ND; i++) for (k = 0; k < 2; k++) {
+	for (i = 0; i < ND; i++) for (k = 0; k < 2 - LOD; k++) {
 		int j = pre_dotn[i][k];
 		if (f[i] > 0 && f[j] > 0) linepi(q[i], q[j], TEAL, mul16(l8 * 7, f[i] < f[j] ? f[i] : f[j]));
 	}
@@ -788,7 +792,7 @@ static void seaside(real lvl)
 		}
 	}
 	shore_view();
-	for (j = 0; j < 11; j++) {              /* the waves roll in, closer rows are denser */
+	for (j = 0; j < 11; j += 1 + LOD) {     /* the waves roll in, closer rows are denser */
 		real d = 1.3f + (j + fr(T * .22f)) * (.35f + (real)j * .06f);
 		real near = cl((d - 1.1f) * 2.5f);
 		int l8 = fixs(lvl * 11 * near * (1 - (real)j / 12.f), 8), n16 = fixs(near, 16), d16 = km16(d);
@@ -798,14 +802,15 @@ static void seaside(real lvl)
 			int y = mul14(1600, sinph(p1 + (i - 12) * k1)) + mul14(960, sinph(p2 + (i - 12) * k2));
 			dw[i] = d16 + mul14(1920, sinph(p3 + (i - 12) * k3)); yw[i] = mul16(y, n16) - 800;
 		}
-		shore_row(25, -12 * 9920, 9920, dw, yw, SEA, l8, &row[0], 0, 0);
+		if (LOD) for (i = 0; i <= 12; i++) { dw[i] = dw[2 * i]; yw[i] = yw[2 * i]; }
+		shore_row(LOD ? 13 : 25, -12 * 9920, 9920 << LOD, dw, yw, SEA, l8, &row[0], 0, 0);
 	}
-	for (j = 0; j < 6; j++) {
-		int l9 = fixs(lvl * 9, 8), l5 = fixs(lvl * 5, 8), dd[27], d = km16(.7f - (real)j * .42f);
-		for (i = 0; i <= 26; i++) dd[i] = d;
-		shore_row(27, -13 * 7360, 7360, dd, duny[j], LAND, l9, &row[j & 1], j ? &row[~j & 1] : 0, l5);
+	for (j = 0; j < 6; j += 1 + LOD) {
+		int l9 = fixs(lvl * 9, 8), l5 = fixs(lvl * 5, 8), dd[27], yy[27], d = km16(.7f - (real)j * .42f), n = LOD ? 14 : 27, r = j >> LOD;
+		for (i = 0; i < n; i++) { dd[i] = d; yy[i] = duny[j][i << LOD]; }
+		shore_row(n, -13 * 7360, 7360 << LOD, dd, yy, LAND, l9, &row[r & 1], r ? &row[~r & 1] : 0, l5);
 	}
-	for (i = 0; i < 22; i++) {              /* marram grass in the wind */
+	for (i = 0; i < 22; i += 1 + LOD) {     /* marram grass in the wind */
 		real s = (hash(i) - .5f) * 7;
 		int w = km16(.05f + .03f * sn(T * 2 + s * 3)), w8 = mul16(w, 117965), l9 = fixs(lvl * 9, 8), l7 = fixs(lvl * 7, 8);   /* 117965: 1.8 */
 		Vi b = grass[i], t = b, u = b;
@@ -930,7 +935,7 @@ static void polder(real lvl)                   /* ditches: straight, wet and Dut
 			out[i][j] = outi(v[i][j]); pr[i][j] = 0;
 		}
 #define PQ(i, j) (pr[i][j] ? q[i][j] : (pr[i][j] = 1, q[i][j] = projvi(v[i][j])))
-		for (i = 0; i < 21; i++) for (j = 0; j < 10; j += 2) if (!(out[i][j] & out[i][j + 2])) { P2i e = PQ(i, j); linepi(e, PQ(i, j + 2), LAND, l8); }
+		for (i = 0; i < 21; i += 1 + LOD) for (j = 0; j < 10; j += 2) if (!(out[i][j] & out[i][j + 2])) { P2i e = PQ(i, j); linepi(e, PQ(i, j + 2), LAND, l8); }
 		for (j = 0; j < 11; j++) for (i = 0; i < 20; i += 5) if (!(out[i][j] & out[i + 5][j])) { P2i e = PQ(i, j); linepi(e, PQ(i + 5, j), LAND, l8); }
 #undef PQ
 		return;
@@ -980,11 +985,11 @@ static void mill(V at, real size, real phase, real lvl)
 	if (len(sub(at, camE)) > fogfar) return;
 	lo_set(at);
 	if (!lo_seen(km16(size * 1.7f), 4)) return;          /* the sails reach 1.65 x size from the foot */
-	for (i = 0; i < 4; i++) for (j = 0; j < 6; j++) {
+	for (i = 0; i < 4; i++) for (j = 0; j < 6; j += 1 + LOD) {    /* LOWDETAIL: a three sided tower */
 		q[i][j] = lo(mul16(tab[i][j][0], sz), mul16(tab[i][j][1], sz), mul16(tab[i][j][2], sz));
 		if (i) linepi(q[i - 1][j], q[i][j], LAND, l8);
 	}
-	for (i = 0; i < 4; i++) for (j = 0; j < 6; j++) linepi(q[i][j], q[i][(j + 1) % 6], LAND, l88);
+	for (i = 0; i < 4; i++) for (j = 0; j < 6; j += 1 + LOD) linepi(q[i][j], q[i][(j + 1 + LOD) % 6], LAND, l88);
 	hb.x = mul16(km16(.5f * .2f), sz); hb.y = mul16(km16(.82f), sz); hb.z = mul16(km16(-.86f * .2f), sz);
 	for (i = 0; i < 4; i++) {
 		real a = T * 1.6f + phase + (real)i * 1.5708f, c = cs(a), s = sn(a), kd = size * .72f, kw = size * .11f;
@@ -992,7 +997,7 @@ static void mill(V at, real size, real phase, real lvl)
 		P2i h = lo(hb.x, hb.y, hb.z), t = lo(hb.x + dx, hb.y + dy, hb.z + dz);
 		P2i k = lo(hb.x + dx / 5 + wx, hb.y + dy / 5 + wy, hb.z + dz / 5 + wz), m = lo(hb.x + dx + wx, hb.y + dy + wy, hb.z + dz + wz);
 		linepi(h, t, CITY, l14); linepi(k, m, CITY, l8); linepi(m, t, CITY, l8);
-		for (j = 1; j < 5; j++) {
+		for (j = 1; j < 5 && !LOD; j++) {     /* the slats */
 			int ex = hb.x + dx * j / 5, ey = hb.y + dy * j / 5, ez = hb.z + dz * j / 5;
 			linepi(lo(ex, ey, ez), lo(ex + wx, ey + wy, ez + wz), CITY, l88);
 		}
@@ -1062,7 +1067,7 @@ static void city(int n, real grow, real lvl)
 #ifdef SOFT
 	if (!seeni(tovi(c), 3 * PRE_M + PRE_M / 4, 4)) return;    /* houses to 2.2 km out, 2.1 km high */
 #endif
-	for (i = 0; i < 6; i++) {
+	for (i = 0; i < 6; i += 1 + LOD) {
 		real a = hash(n * 16 + i) * 6.28f, r = .8f + 1.1f * hash(n * 16 + i + 7);
 		real h = (.35f + 1.1f * hash(n * 16 + i + 3)) * grow * (1 + .45f * eKick * hash(i));
 		box(add(c, v3(cs(a) * r, 0, sn(a) * r)), .14f + .12f * hash(i + n), h, .14f + .1f * hash(i * 3 + n), lvl);
@@ -1149,10 +1154,10 @@ static void bigheart(real lvl)
 	static P2 q[5][25];
 	int i, j;
 	if (lvl <= 0) return;
-	for (j = 0; j < 5; j++) for (i = 0; i <= 24; i++) {
+	for (j = 0; j < 5; j++) for (i = 0; i <= 24; i += 1 + LOD) {      /* LOWDETAIL: 12 points a ring */
 		pen = j == 2 ? 2 + 2.5f * eKick : 1;
 		q[j][i] = i == 24 ? q[j][0] : proj(heart((real)i * .2618f, rz[j][0], rz[j][1]));
-		if (i) linep(q[j][i - 1], q[j][i], RED, lvl * (j == 2 ? 13 : 8));
+		if (i) linep(q[j][i - 1 - LOD], q[j][i], RED, lvl * (j == 2 ? 13 : 8));
 		pen = 1;
 		if (j && !(i & 1)) linep(q[j - 1][i], q[j][i], PINK, lvl * 6);
 	}
@@ -1330,7 +1335,7 @@ static void node(int i, real lvl)
 			int dx = q[k + 4].x - q[k].x, dy = q[k + 4].y - q[k].y, e = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
 			if (e > d) d = e;
 		}
-		back = d >= 49152;
+		back = !LOD && d >= 49152;
 	}
 	for (j = 0; j < (back ? 8 : 4); j += 4) {            /* a bold front, a thin back */
 		real l = lvl * (j ? 8 : 15);
@@ -1348,6 +1353,7 @@ static void node(int i, real lvl)
 		P2 B = TOP2(b);
 		real r = px * (.09f + .10f * eKick + .06f * eSnare);
 		if (r < 1) line2(B.x - r, B.y, B.x + r, B.y, TEXT, lvl * 14);     /* under a pixel: one line (3c) */
+		else if (LOD) { line2(B.x - r, B.y, B.x + r, B.y, TEXT, lvl * 14); line2(B.x, B.y - r, B.x, B.y + r, TEXT, lvl * 14); }
 		else {
 		line2(B.x - r, B.y, B.x, B.y - r, TEXT, lvl * 14); line2(B.x, B.y - r, B.x + r, B.y, TEXT, lvl * 14);
 		line2(B.x + r, B.y, B.x, B.y + r, TEXT, lvl * 14); line2(B.x, B.y + r, B.x - r, B.y, TEXT, lvl * 14);
@@ -1364,7 +1370,9 @@ static void node(int i, real lvl)
 			LINEP(npt(x - .12f, .15f, -.3f), t, TEXT, lvl * 15); LINEP(t, npt(x + .12f, .15f, -.3f), TEXT, lvl * 15);
 		} else {
 			real h = .16f * lid * (1 + conf * .5f * j), w = .09f;
-			NP2 l = npt(x - w, .2f, -.3f), r = npt(x + w, .2f, -.3f), t = npt(x, .2f + h, -.3f), u = npt(x, .2f - h, -.3f);
+			NP2 l, r, t = npt(x, .2f + h, -.3f), u = npt(x, .2f - h, -.3f);
+			if (LOD) { LINEP(t, u, TEXT, lvl * 15); continue; }         /* LOWDETAIL: an eye is a stroke */
+			l = npt(x - w, .2f, -.3f); r = npt(x + w, .2f, -.3f);
 			LINEP(l, t, TEXT, lvl * 15); LINEP(t, r, TEXT, lvl * 15); LINEP(r, u, TEXT, lvl * 15); LINEP(u, l, TEXT, lvl * 15);
 		}
 	}
@@ -1387,7 +1395,7 @@ static void node(int i, real lvl)
 				LINEP(npt(.27f + (real)j * .16f * k, -.95f + .22f * k * (2 - k) * (j ? 1 : 1.5f), -.3f), npt(.27f + (real)j * .22f * k, -.95f + .30f * k * (2 - k) * (j ? 1 : 1.5f), -.3f), TEAR, 15 * (1 - k));
 			}
 	}
-	for (j = 0; j <= 6; j++, a = b) {
+	for (j = 0; j <= 6; j += 1 + LOD, a = b) {
 		real x = (real)(j - 3) / 3.f;
 		b = npt(x * .28f, -.27f + mood * .17f * (x * x - .5f) + conf * (1 - lost) * .05f * sn((real)j * 2.6f + T * 12), -.3f);
 		if (j) LINEP(a, b, TEXT, lvl * 15);
@@ -1556,6 +1564,7 @@ static void label(int i, real lvl)
 	if (!c && alt > 25 && age > .4f && (i < 2 || i == 4)) return;   /* too close together from up here */
 	if (!c && alt > 60 && i != 5 && i != 11 && i != 12) l *= 1 - ss(60, 110, alt);
 	l *= lvl * (1 - ss(12, 12.2f, R) * (c < 3));
+	if (LOD && age >= .4f) return;                  /* LOWDETAIL: the name while it has its colour */
 	q = proj(c ? npos[i] : town(i));
 	if (q.z <= .1f || q.z > fogfar * .8f) return;
 	text(q.x - textw(N[i].name, z) * .5f, q.y + z * (c ? 1.6f : 2), z, N[i].name, ftoi(age * 200), age < .4f ? N[i].hue : GREY, l);
@@ -1624,10 +1633,11 @@ static void sketch(int what, real ox, real oy, real z, real c, real k, real up, 
 		for (; *t; t++) {
 			int dx, dy, x, y;
 			if (*t == ' ') { go = 0; continue; }
+			if (LOD && (go & 1) && t[2] && t[2] != ' ') { t++; go++; continue; }  /* LOWDETAIL: every second point of a stroke, its ends kept */
 			dx = mul16(((*t++ - 'a') << 16) - (25 << 15), z16); dy = mul16(((*t - 'a') << 16) + u16, z16);
 			x = x16 + mul14(dx, c14) + mul14(dy, k14); y = y16 - mul14(dy, c14) + mul14(dx, k14);
 			if (go) line2i(px, py, x, y, hue, li > 15 ? 15 : li, pen16);
-			px = x; py = y; go = 1;
+			px = x; py = y; go++;
 		}
 		return;
 	}
@@ -1844,7 +1854,7 @@ static void links(void)
 	Vi gc = { 0, -RE16, 0 };
 	viewi(gc, gcv); viewd30(gEi, gev); viewd30(y30, gyv); gEv = toview(gE);
 	for (i = 0; i < NL; i++) {
-		int na = L[i].a, nb = L[i].b, ca = circle(na), cb = circle(nb), c = ca > cb ? ca : cb, n = c == 3 ? (LOD ? 8 : 14) : LOD ? 5 : 8;
+		int na = L[i].a, nb = L[i].b, ca = circle(na), cb = circle(nb), c = ca > cb ? ca : cb, n = c == 3 ? 14 : 8;
 		real cut = c == 3 ? 99 : 12.12f + .6f * hash(i + 30), g, l = 10, f;
 		int ha = N[na].hue, hb = N[nb].hue, bad = c < 3 && R > 12 && R < cut, hi, g16, l8, f0, f1, h, k, m[3];
 		const int *a = ntipv[na], *b = ntipv[nb];
@@ -1877,8 +1887,8 @@ static void links(void)
 			z -= sag;                           /* it may bend towards the eye */
 			if (z > NEARI) {
 				s16 = muldiv(sag, focal16 >> 12, z);   /* pixels x 16 */
-				if (n == 14) { if (s16 <= 392) n = 7; }                 /* 24.5 px: 0.5 px off */
-				else n = s16 <= 32 ? 2 : s16 <= 128 ? 4 : 8;           /* 2 px, 8 px */
+				if (n == 14) { if (s16 <= 392 || LOD) n = 7; }          /* 24.5 px: 0.5 px off */
+				else n = s16 <= 32 << LOD ? 2 : s16 <= 128 << LOD ? 4 : 8;     /* 2 px, 8 px; LOWDETAIL: twice as far off */
 			}
 		}
 		l = (l + 5 * eKick) * f; l8 = fixs(l, 8);
@@ -1897,7 +1907,7 @@ static void links(void)
 		if (g < 1) continue;
 		/* packets: one on every beat; in the confusion they pile up and run in circles */
 		pen = 3;
-		for (j = 0; j < (bad ? 3 : 1); j++) {
+		for (j = 0; j < (bad && !LOD ? 3 : 1); j++) {
 			real t = fr(T * (125 / 60.f) * (bad ? 1.5f : .5f) + hash(i + 60) + (real)j * .3f), d = .05f;
 			int x[3], y[3], t16;
 			if (i & 1) { t = 1 - t; d = -d; }
@@ -1970,7 +1980,7 @@ static void ring(V c, real r, real tilt, int hue, real lvl)
 	P2i a = { 0, 0, 0, 0 }, b;
 	int j, r16 = km16(r), t16 = mul16(r16, fixs(tilt, 16)), l8 = fixs(lvl, 8);
 	lo_set(c);
-	for (j = 0; j <= 28; j++, a = b) {
+	for (j = 0; j <= 28; j += 1 + LOD, a = b) {
 		b = lo(mulhi(r16, rngi[j][0]) << 2, (mulhi(t16, (rngi[j][1] >> 1) + (1 << 29)) << 2) + 320, mulhi(r16, rngi[j][1]) << 2);
 		if (j) linepi(a, b, hue, l8);
 	}
@@ -1982,7 +1992,7 @@ static void wave(int i, real r, int hue, real lvl)    /* a ring over the curve o
 	int ui[3] = { fixs(u.x, 30), fixs(u.y, 30), fixs(u.z, 30) }, xi[3] = { fixs(x.x, 30), fixs(x.y, 30), fixs(x.z, 30) }, yi[3] = { fixs(y.x, 30), fixs(y.y, 30), fixs(y.z, 30) };
 	int s = km16(RE * sind(d)), c = km16(RE * sind(d + 90)), f = 0, g, j, k, l8 = fixs(lvl, 8);
 	P2i a = { 0, 0, 0, 0 }, b;
-	for (j = 0; j <= 40; j++, a = b, f = g) {
+	for (j = 0; j <= 40; j += 1 + LOD, a = b, f = g) {
 		int sx = mulhi(s, wavi[j][0]) << 2, sy = mulhi(s, wavi[j][1]) << 2, p[3];
 		for (k = 0; k < 3; k++) p[k] = (mulhi(c, ui[k]) + mulhi(sx, xi[k]) + mulhi(sy, yi[k])) << 2;
 		p[1] -= RE16;
