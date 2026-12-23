@@ -629,3 +629,29 @@ Whole demo (`STATS NOFPU AGA`, e4) with proposals 6, 7 and 3a-3c, against the ow
 | cpu now | 246 | 229 | 251 | 404 | 395 | 384 | 392 | 507 | 589 | 474 | 440 | 447 |
 
 Scene 274 -> 250 ms a frame (-8.8 %); patterns 8-12 and 16-21 -11 to -21 %. rc 0.
+
+### Proposals 8, 9, 10 (not kept)
+
+- **9, mills and houses:** the tower's 24 offsets, the hub and the sails' plane to view space once a
+  frame (`frame_no` from `frame_pre()`), a mill's corners and sails by additions and `lo_v()`; a
+  house's three axes by 9 `mulhi`, its corners by sums.
+- **10:** the space rim's two axes to view space once a ring (`lo_v()` a point instead of `lo()`); the
+  sky's points depth first (3 `mulhi`, then x and y only in front). Not built: the palette (6.3 ms;
+  `eKick` and `eSnare` change most hues every frame, so a cache rebuilds them anyway, and 768
+  `mul16` as `muls.w` save about 0.4 ms), the rings' and the wave's symmetry (0.6 % of the profile),
+  the outlines' horizon bit (1.4 % for all of `outliner()`).
+- **8, text strokes from pixel tables:** not built. `text()` is already integer (4 integer multiplies
+  and a `line2i` a stroke); what costs is the line and its blits, which (b) below takes on.
+
+| | before (proposal 3) | 9 + 10 (2 runs) |
+|---|---|---|
+| bench parts | 260.9 ms | 259.0 / 259.0 ms (-0.7 %) |
+| sky | 3.7 ms | 3.3 ms |
+| space | 6.2 ms | 5.8 ms |
+| mills+cities | 20.9 ms | 20.5 ms |
+| soft vs float | 0.00 % / 1.38 % | 0.02 % / 1.38 % |
+
+Under the 2 % bar: reverted, the patch kept in the scratchpad (t7/p9.patch). On the e4 the profile's
+cost a point is mostly the instructions around the multiplies (an instruction takes about 0.7 us
+there, with both caches on: `CPU` says "68030 (INST: Cache Burst) (DATA: Cache NoBurst)"), so taking
+multiplies out of an integer path saves less than counting them suggests.
