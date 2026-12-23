@@ -1,10 +1,11 @@
-/* AGA without FPU: the draw list into the bitplanes by the blitter, through the OS queue (QBlit), one
-   blit a call of the node's function: first the clear of the rows the buffer had (its planes only),
-   then one OR line blit a line and plane. The CPU never writes the bitplanes. Only the planes are in
+/* AGA without FPU: the draw list into the bitplanes by the blitter, fed by the CPU with the blitter
+   owned (or through the OS queue, QBlit, one blit a call of the node's function: -DBLITQ): first the
+   clear of the rows the buffer had (its planes only), then one OR line blit a line and plane. The CPU never writes the bitplanes. Only the planes are in
    chip RAM; the node, the list and this state are where the program is. */
 #include <exec/exec.h>
 #include <hardware/custom.h>
 #include <hardware/blit.h>
+#include <hardware/dmabits.h>
 #include <graphics/gfx.h>
 #include <devices/timer.h>
 #include <proto/exec.h>
@@ -29,6 +30,7 @@ static struct {
 	volatile int busy;
 	ULONG t0, t1, last;                         /* E clock at the start and the end, the last list's time (STATS) */
 } q;
+unsigned long bq_sum;
 unsigned long bq_eclock(void)
 {
 	struct EClockVal e;
@@ -37,6 +39,7 @@ unsigned long bq_eclock(void)
 	return e.ev_lo;
 }
 
+#ifdef BLITQ
 /* the next line with a plane to draw: its set-up in q.bl, its planes in q.v */
 static void nextline(void)
 {
@@ -83,7 +86,7 @@ static int bq_next(void)
 }
 static int bq_cleanup(void)
 {
-	q.t1 = bq_eclock();
+	q.t1 = bq_eclock(); bq_sum += q.t1 - q.t0;
 	q.busy = 0;
 	Signal(q.task, q.sig);
 	return 0;
@@ -101,15 +104,68 @@ static long count(const DLine *l, int n)
 	return k;
 }
 
+#endif
+
 int bq_init(void)
 {
 	int s = AllocSignal(-1);
 	if (s < 0) return 0;
 	q.task = FindTask(NULL); q.sig = 1UL << s;
+#ifdef BLITQ
 	q.n.function = bq_next; q.n.cleanup = bq_cleanup; q.n.stat = CLEANUP;
+#endif
 	return 1;
 }
-void bq_start(struct BitMap *bm, const DLine *l, int n, int clear_y0, int clear_y1, int clear_mask)
+#ifndef BLITQ
+/* the list fed at once by the CPU, the blitter owned for all of it (-DBLITQ: through QBlit, one blit
+   an interrupt, as in Task 6; logged in fast-nofpu-log.md): the constant registers once, a line's
+   modulos once, a further plane its BLTCON0/1, pointers and size */
+static inline void bwait(volatile struct Custom *c) { (void)c->dmaconr; while (c->dmaconr & DMAF_BLTDONE) ; }
+void bq_start(struct BitMap *bm, const DLine *l, int n, int clear_y0, int clear_y1, int clear_mask, int *used)
+{
+	volatile struct Custom *c = CU;
+	int bpr = bm->BytesPerRow, words = (GetBitMapAttr(bm, BMA_WIDTH) + 15) >> 4, m, pass, y0 = 32767, y1 = -1;
+	BlitLine b;
+	q.last = q.t1 - q.t0; q.t0 = bq_eclock();
+	OwnBlitter(); WaitBlit();
+	if (clear_y1 >= clear_y0)
+		for (m = clear_mask & 255; m; m &= m - 1) {
+			bwait(c);
+			c->bltcon0 = 0x0100; c->bltcon1 = 0; c->bltdmod = bpr - words * 2;
+			c->bltdpt = bm->Planes[__builtin_ctz(m)] + (long)clear_y0 * bpr;
+			c->bltsize = (clear_y1 - clear_y0 + 1) << 6 | words;
+		}
+	m = 0;
+	bwait(c);
+	c->bltafwm = 0xffff; c->bltalwm = 0xffff; c->bltadat = 0x8000; c->bltbdat = 0xffff; c->bltcmod = bpr; c->bltdmod = bpr;
+	for (; n--; l++) {
+		int v0 = layer_value(l), flat, a = l->y0 < l->y1 ? l->y0 : l->y1, z = (l->y0 < l->y1 ? l->y1 : l->y0) + (l->w > 1);
+		if (!v0) continue;
+		m |= v0; if (a < y0) y0 = a; if (z > y1) y1 = z;        /* what this list will need cleared, three frames on */
+		flat = (l->x1 > l->x0 ? l->x1 - l->x0 : l->x0 - l->x1) >= (l->y1 > l->y0 ? l->y1 - l->y0 : l->y0 - l->y1);
+		for (pass = 0; pass < (l->w > 1 ? 2 : 1); pass++) {
+			int v = v0, first = 1;
+			if (!blit_setup(l->x0 + (pass && !flat), l->y0 + (pass && flat), l->x1 + (pass && !flat), l->y1 + (pass && flat), bpr, &b)) continue;
+			for (; v; v &= v - 1) {
+				UBYTE *d = bm->Planes[__builtin_ctz(v)] + b.cpt_off;
+				bwait(c);
+				c->bltcon0 = b.con0; c->bltcon1 = b.con1;      /* a line blit leaves its ASH and SIGN in them */
+				if (first) { c->bltamod = b.amod; c->bltbmod = b.bmod; first = 0; }
+				c->bltapt = (APTR)(LONG)(WORD)b.apt;
+				c->bltcpt = d; c->bltdpt = d;
+				c->bltsize = b.size;
+			}
+		}
+	}
+	bwait(c);
+	DisownBlitter();
+	used[0] = y0; used[1] = y1; used[2] = m;
+	q.t1 = bq_eclock(); bq_sum += q.t1 - q.t0;
+}
+int bq_busy(void) { return 0; }
+void bq_wait(void) { }
+#else
+void bq_start(struct BitMap *bm, const DLine *l, int n, int clear_y0, int clear_y1, int clear_mask, int *used)
 {
 	int m;
 	bq_wait();
@@ -118,6 +174,15 @@ void bq_start(struct BitMap *bm, const DLine *l, int n, int clear_y0, int clear_
 	q.cmask = clear_y1 >= clear_y0 ? clear_mask & 255 : 0; q.cy0 = clear_y0; q.crows = clear_y1 - clear_y0 + 1;
 	nextline();
 	q.blits = count(l, n);
+	{
+		int y0 = 32767, y1 = -1, m = 0, i;
+		for (i = 0; i < n; i++) {
+			int v = layer_value(&l[i]), a = l[i].y0 < l[i].y1 ? l[i].y0 : l[i].y1, z = (l[i].y0 < l[i].y1 ? l[i].y1 : l[i].y0) + (l[i].w > 1);
+			if (!v) continue;
+			m |= v; if (a < y0) y0 = a; if (z > y1) y1 = z;
+		}
+		used[0] = y0; used[1] = y1; used[2] = m;
+	}
 	for (m = q.cmask; m; m &= m - 1) q.blits++;
 	q.last = q.t1 - q.t0;                       /* bq_wait above: the previous list is done */
 	q.t0 = q.t1 = bq_eclock();
@@ -132,4 +197,5 @@ void bq_wait(void)
 	while (q.busy) Wait(q.sig);
 	WaitBlit();
 }
+#endif
 unsigned long bq_time(void) { return q.last; }

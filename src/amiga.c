@@ -232,21 +232,15 @@ static void palette(void) { if (!bl) palette_of(pal); }
 static int bshow = -1, blist, by0[3], by1[3], bmask[3];
 static void blitter(int b)
 {
-	const DLine *l = dl[dl_cur];
-	int n = dl_n[dl_cur], y0 = H, y1 = -1, m = 0, i;
+	int u[3];
 	bq_wait();
 	if (bshow >= 0) {
 		while (!ChangeScreenBuffer(scr, sb[bshow])) WaitTOF();
 		palette_of(lpal[blist]);
 	}
-	for (i = 0; i < n; i++) {               /* what this list will need cleared, three frames on */
-		int v = layer_value(&l[i]), a = l[i].y0 < l[i].y1 ? l[i].y0 : l[i].y1, z = (l[i].y0 < l[i].y1 ? l[i].y1 : l[i].y0) + (l[i].w > 1);
-		if (!v) continue;
-		m |= v; if (a < y0) y0 = a; if (z > y1) y1 = z;
-	}
 	layer_palette(pal, lpal[dl_cur]);
-	bq_start(sb[b]->sb_BitMap, l, n, by0[b], by1[b], bmask[b]);
-	by0[b] = y0; by1[b] = y1; bmask[b] = m;
+	bq_start(sb[b]->sb_BitMap, dl[dl_cur], dl_n[dl_cur], by0[b], by1[b], bmask[b], u);     /* u: what it will need cleared, three frames on */
+	by0[b] = u[0]; by1[b] = u[1]; bmask[b] = u[2];
 	bshow = b; blist = dl_cur; dl_cur ^= 1;
 }
 
@@ -410,9 +404,13 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 			if (show) while (mt <= t) { mod_tick(); mt++; }    /* SHOW: the music as the PC has it at that tick */
 			if (fpu == 1) scene_draw(t); else if (fpu) f881_scene_draw(t); else soft_scene_draw(t);
 			if (bl) {
+#ifdef BENCHWAIT
+				ULONG w0 = eclock();
+#endif
 				b = b == 2 ? 0 : b + 1; blitter(b);
 #ifdef BENCHWAIT
 				bq_wait();      /* the list drawn before the next scene: no blitter interrupts in its parts */
+				sc_t[17] += eclock() - w0;
 #endif
 			}
 			else if (aga) planar(sb[0]->sb_BitMap, was[0]); else blit(sb[0]->sb_BitMap);
@@ -431,6 +429,14 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		r[0] = ((d1.ds_Days - d0.ds_Days) * 1440 + d1.ds_Minute - d0.ds_Minute) * 3000 + d1.ds_Tick - d0.ds_Tick; r[1] = fpu;
 		VPrintf((STRPTR)"bench: 12 frames in %ld/50 s (fpu %ld)\n", r);
 		parts(12);
+#ifdef BENCHWAIT
+		if (TimerBase) {                        /* blitter() with the wait, and the lists in it: ms a frame */
+			LONG a[4];
+			a[0] = sc_t[17] / 12 * 100 / (ph[4] / 100); a[2] = bq_sum / 12 * 100 / (ph[4] / 100);
+			a[1] = a[0] % 10; a[0] /= 10; a[3] = a[2] % 10; a[2] /= 10;
+			VPrintf((STRPTR)"  blitter()+wait %ld.%ld ms, lists %ld.%ld ms\n", a);
+		}
+#endif
 		return 0;
 	}
 	if (!music_start()) return "Both CIA-B timers are in use.";

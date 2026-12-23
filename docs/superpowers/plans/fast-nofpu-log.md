@@ -482,3 +482,49 @@ Precision against the frames before: median 0.00 %, worst 0.11 % (seaside) and 0
 | + polder grid | 311.7 / 311.5 ms | 29.6 | 8.6 |
 
 Proposals 4 and 2 together: 324.4 -> 311.6 ms, -12.8 ms (-3.9 %). Kept.
+
+### Paul's "not maths" (a): the CPU cost of a blit
+
+The bench now prints, with `-DBENCHWAIT`, the time of `blitter()` with its wait and of the lists in
+it (E clock, `bq_sum`). The same 12 frames, scene parts 311 ms in all runs:
+
+| feed | bench total | blitter() + wait | lists | screenshots (`BENCH SHOW`, 12 frames against the PC model) |
+|---|---|---|---|---|
+| QBlit, one blit an interrupt (Task 6) | 422.0 / 445.8 / 437.0 ms | 109.9 ms | 88.6 ms | 0.00-1.60 % |
+| CPU feed, blitter owned for the list, polled | 396.8 / 396.9 ms | 69.3 ms | 54.4 ms | the same |
+| same, with BLTPRI (blitter before the CPU) | 400.9 / 400.9 ms | | | |
+| same, no line blit started (CPU only) | 395.2 ms | | | |
+| two passes: a set-up table while the blitter clears, then a tight register loop | 400.0 / 400.0 ms | 72.6 ms | 67.1 ms | |
+| **CPU feed, the clear range taken in the feed (one pass over the list less)** | **395.0 / 395.0 ms** | **67.8 ms** | **62.2 ms** | **the same** |
+
+Why the earlier polled feed gained nothing: it owned and disowned the blitter for every blit and
+fed from inside the scene, where the polls found the blitter busy; and its table version wrote only
+the first plane's BLTCON0/1. A line blit leaves its ASH and SIGN in BLTCON0/1, so a further plane of
+the same line must write them again: without that the screenshots were 0.57-7.27 % off (frame 4),
+with it they are the QBlit's to the pixel. (The QBlit + table case of Task 7 that "drew nothing" is
+not explained by this; it is gone with QBlit.)
+
+The CPU's part of a blit is the set-up and the loop, not the register writes nor the wait: without
+BLTSIZE the list costs 1.6 ms less. The copper would take the register writes (as MOVEs into chip
+RAM, the same chip bus) and the waits off the CPU, about 2-10 ms of the 62; it was not built: the
+measurement says the set-up is the cost, and the copper's coexistence with the OS display would put
+the quit and the screen buffers at risk for that. The feed now runs in `blitter()` with the blitter
+owned (`OwnBlitter` .. `DisownBlitter`, about 60 ms a frame), the music's CIA interrupt goes on, CTRL-C,
+F10 and the mouse quit as before (STATS run: rc 0). QBlit stays as `-DBLITQ`.
+
+Whole demo (`STATS NOFPU AGA`, e4), against the run after proposal 4 (before proposal 2):
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cpu before | 200 | 171 | 206 | 286 | 334 | 322 | 261 | 327 | 566 | 568 | 602 | 655 | 557 |
+| cpu now | 169 | 145 | 176 | 251 | 293 | 292 | 244 | 335 | 516 | 534 | 565 | 655 | 511 |
+| fps at 50 MHz, est. | 10.6 | 12.3 | 10.2 | 7.1 | 6.0 | 6.1 | 7.3 | 5.3 | 3.4 | 3.3 | 3.1 | 2.7 | 3.4 |
+
+| pattern | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cpu before | 295 | 276 | 306 | 501 | 512 | 509 | 538 | 695 | 769 | 580 | 554 | 562 |
+| cpu now | 252 | 238 | 263 | 457 | 487 | 467 | 497 | 645 | 695 | 519 | 474 | 489 |
+| fps at 50 MHz, est. | 7.0 | 7.5 | 6.8 | 3.9 | 3.6 | 3.8 | 3.5 | 2.7 | 2.5 | 3.4 | 3.7 | 3.6 |
+
+Scene 350 -> 274 ms a frame (the parts no longer hold QBlit interrupts), to the screen 19 -> 58 (the
+feed is there now): 369 -> 332 ms of CPU a frame, -10 %; 501 -> 576 frames in the demo.
