@@ -4,6 +4,31 @@ Every measurement of the plan `2026-12-22-fast-nofpu-engine.md`, newest last.
 Emulators: `e4` = FS-UAE A1200, 68030 28 MHz cycle exact, uaegfx (RTG) or AGA; `882` = the same with a
 68882; `e1` = A4000/040 (not cycle exact: about 2% noise). BENCH = 12 frames at ticks 300 + 790 i.
 
+## Summary (12-23, end of Task 9)
+
+**The 15 fps floor is not reached.** At the 50 MHz estimate (e4 CPU ms x 28/50) the no-FPU AGA copy
+runs 2.9 to 12.3 fps (Task 1: 0.5 to 1.1 fps at 28 MHz in patterns 11-24, Task 7: 2.2 to 10.2 at 50 MHz);
+every pattern is CPU-bound, the heaviest (11, 20, 21) need 510-600 ms of CPU a frame at 28 MHz against a
+budget of 119 ms. The table per pattern is under Task 9.
+
+| change (ms a bench frame of scene CPU at 28 MHz, parts sum) | before -> after | precision |
+|---|---|---|
+| `sind()` table, `ss()` in 2.30 | 333.1 -> 327.0 (-1.8 %) | unchanged |
+| 1: cull objects by the view | 327.0 -> 324.4 (demo scene -4.3 %, patterns 3-7 up to -23 %) | unchanged |
+| 4 + 2: line pipeline, seaside and polder in view space | 324.4 -> 311.6 (-3.9 %) | 0.11 / 0.25 % worst vs before |
+| (a): the CPU feeds the owned blitter | bench 422-446 -> 395 ms total; CPU a frame 369 -> 332 (-10 %) | the same |
+| 6: links in view space | 311.5 -> 297.7 (-4.4 %) | unchanged |
+| 7: node pose in view space | 297.7 -> 276.7 (-7.1 %) | unchanged |
+| 3b/3c: level of detail for link arcs, far nodes | 276.7 -> 260.9 (-5.7 %) | film diff median 0, worst 0.06 % |
+| not kept: 5 (-0.4 %), 9+10 (-0.7 %), 3a (0), (b)+(c) (-1.5 %), `ss` reciprocal (+0.6 %); 8 and 3d not built | | |
+
+Soft against float throughout: median 0.00-0.02 %, worst 1.38 % (frame 49). FPU and 68881 copies
+unchanged (`baseline.sh check`, e1 366/50 s, 882 301/50 s). Sizes: Mesh 1,402,644, Mesh.packed 560,816,
+Mesh.adf 901,120 bytes; the floppy boots into the demo at 85 s. Left: the line path (`bq_start`,
+`line2i`, `linepi`: 36 % of the profile), the copper feed (est. 2-10 ms), streaming, LOWDETAIL, a run
+on a real 50 MHz card (e4's fast RAM is Zorro III speed); CI not run (it runs when Paul pushes).
+
+
 ## Task 1: baselines (df24821 + BENCH)
 
 - FPU frames md5 `d3d9e2770b3813bf0a54d0e556ca230e`; `build/f881.o` disassembly 39,783 lines (build/baseline/).
@@ -744,3 +769,30 @@ noticeably faster than the 28/50 scaling of e4 says, which only a run on that ca
 - README: the floppy in the quick start, the build steps for both tools (copy-pasteable, pipx since
   Ubuntu 24.04 refuses `pip --user`), the no-FPU AGA figures. Mesh.readme: the floppy and the no-FPU
   AGA look.
+
+## Task 9: checks and final figures
+
+- `tools/test.sh`: rc 0, all ok (tables, integer projection, xfloat, 640x480 and 1280x720 frames, 99
+  frames soft vs float median 0.02 % worst 1.38 %, 1478 lines blitter model, plane values, palette, AGA
+  layers 320x200, c2p, 320x256 frames). `tools/baseline.sh check`: ok (FPU and 68881 copies unchanged).
+  `make dist`: ok, Mesh.zip with the packed Mesh (560,816 bytes).
+- `Mesh STATS NOFPU AGA` (e4): 624 frames in 9593 ticks; ms a frame: scene 250, to the screen 57
+  (Task 7: 475 frames, scene 370, to the screen 19). The 50 MHz column is the CPU ms x 28/50.
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fps 28 MHz, Task 7 | 5.0 | 5.5 | 4.8 | 3.2 | 2.6 | 2.8 | 2.8 | 2.4 | 1.6 | 1.5 | 1.5 | 1.3 | 1.6 | 3.1 | 3.5 | 2.9 | 1.8 | 1.8 | 1.9 | 1.6 | 1.3 | 1.3 | 1.5 | 1.6 | 1.7 |
+| fps 28 MHz, now | 5.8 | 6.9 | 5.7 | 4.1 | 3.6 | 3.6 | 4.4 | 3.3 | 2.3 | 2.2 | 2.0 | 1.8 | 2.0 | 4.0 | 4.4 | 4.0 | 2.4 | 2.4 | 2.6 | 2.6 | 1.9 | 1.6 | 2.0 | 2.3 | 2.2 |
+| cpu ms, Task 7 | 201 | 176 | 210 | 310 | 376 | 352 | 345 | 393 | 568 | 565 | 596 | 639 | 559 | 308 | 291 | 323 | 538 | 535 | 508 | 573 | 699 | 795 | 576 | 548 | 537 |
+| cpu ms, now | 170 | 146 | 175 | 240 | 276 | 274 | 221 | 300 | 423 | 442 | 482 | 563 | 467 | 245 | 228 | 250 | 412 | 396 | 383 | 395 | 512 | 600 | 455 | 439 | 445 |
+| blitter ms, now | 29 | 20 | 23 | 30 | 40 | 41 | 26 | 45 | 75 | 82 | 81 | 119 | 90 | 30 | 27 | 34 | 70 | 73 | 79 | 69 | 89 | 107 | 76 | 83 | 87 |
+| fps 50 MHz est., Task 7 | 8.9 | 10.2 | 8.5 | 5.7 | 4.7 | 5.0 | 5.1 | 4.5 | 3.1 | 3.1 | 3.0 | 2.8 | 3.1 | 5.8 | 6.1 | 5.5 | 3.3 | 3.3 | 3.5 | 3.1 | 2.5 | 2.2 | 3.1 | 3.2 | 3.3 |
+| fps 50 MHz est., now | 10.5 | 12.3 | 10.2 | 7.4 | 6.4 | 6.5 | 8.1 | 5.9 | 4.2 | 4.0 | 3.7 | 3.1 | 3.8 | 7.2 | 7.8 | 7.1 | 4.3 | 4.5 | 4.6 | 4.5 | 3.4 | 2.9 | 3.9 | 4.0 | 4.0 |
+
+- `Mesh STATS NOFPU` (e4, RTG): 419 frames, 1.1 to 4.5 fps (pattern 0 4.1, 1 4.5, 11 1.1, 12 1.1,
+  21 1.3); ms a frame: scene 403, to the screen 49, palette 5, plot 122.4.
+- `Mesh BENCH NOFPU` (e4, RTG): **314/50 s** (Task 1: 788), rc 0.
+- `Mesh NOFPU AGA` on e1 for 70 s: screenshots at 30 and 60 s show a correct AGA picture (ground grid,
+  node, links), no crash (the run ended with the demo still running, so no rc).
+- FPU copies: `Mesh BENCH` on e1 **366/50 s** (Task 1: 365), on 882 **301/50 s** (Task 1: 301), both
+  within 2 %.

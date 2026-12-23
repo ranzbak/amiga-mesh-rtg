@@ -27,7 +27,7 @@ Idea: Ranzbak. Code and music: Kloot.
 
 | part | needed |
 |---|---|
-| CPU | 68040 or 68060 with FPU. A 68020 or 68030 with a 68881/68882 has its own copy of the engine: in FS-UAE a 68030 at 28 MHz with a 68882 shows 1.4 to 4.6 frames a second on AGA. Without FPU Mesh does its sums in integers and the blitter draws the lines on AGA: 1.7 to 6.7 frames a second on a 68030 at 28 MHz in FS-UAE (an estimated 3 to 12 at 50 MHz) |
+| CPU | 68040 or 68060 with FPU. A 68020 or 68030 with a 68881/68882 has its own copy of the engine: in FS-UAE a 68030 at 28 MHz with a 68882 shows 1.4 to 4.6 frames a second on AGA. Without FPU Mesh does its sums in integers and the blitter draws the lines on AGA: 1.6 to 6.9 frames a second on a 68030 at 28 MHz in FS-UAE (an estimated 2.9 to 12.3 at 50 MHz) |
 | Graphics | a card or core with Picasso96, and a 640x480 mode in 8 bit (1280x720 for `HIRES`); without one, the AGA chipset at 320x256 (320x200 on NTSC) |
 | Chip RAM | 280 KB free, for the music |
 | Kickstart | 3.0 or newer |
