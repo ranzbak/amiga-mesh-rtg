@@ -59,6 +59,8 @@ void viewdi(V d, int *o);                       /* a direction in km to view spa
 void lo_set(V at);                              /* a local origin for lo() */
 P2i  lo(int dx, int dy, int dz);                /* the origin + an offset in 1/16 m, projected */
 int  seeni(Vi p, int r, int s);                 /* 0: nothing within r (1/16 m) of p, nor s pixels beside it, is on screen */
+int  seenv(const int *v, int r, int s);         /* seeni() of a view point */
+void unviewi(const int *v, int *o);             /* a view point (1/16 m) back to the world */
 int  lo_seen(int r, int s);                     /* the same for lo()'s origin */
 int  outi(const int *v);                        /* a view point's outcode: 1 left, 2 right, 4 below, 8 above, 8 px out; 0 on screen, behind or far */
 void viewd30(const int *d, int *o);             /* a world direction in 2.30 to view space, 2.30 */

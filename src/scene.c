@@ -1160,7 +1160,16 @@ static void bigheart(real lvl)
 
 /* ----------------------------------------------------------------- the nodes */
 static V npos[NN], ntip[NN];                    /* feet, antenna tip */
+#ifdef SOFT
+/* the pose in view space (proposal 7 of docs/maths-nofpu.md): there the camera's axes are the unit
+   axes, so it is four sines and a few products, and no world pose is built nor turned back */
+static int npv[NN][4][3];                       /* o, r, u, f in view space, 1/16 m */
+static int ntipv[NN][3], ntv[NN][3];            /* the antenna tip in view space, for links() (faded to the foot) and node() */
+#define NTIP(i) ntipw(i)
+#else
 static struct { V o, r, u, f; } pose[NN];       /* the body's middle and its axes */
+#define NTIP(i) ntip[i]
+#endif
 static real nsz[NN], njoy[NN], nage[NN], nconf;
 static real nfade[NN], lfade[NN];              /* the body, and the light and links it has from afar */
 static real gBeach;                            /* 1: the first friends are on the hero's beach */
@@ -1169,6 +1178,7 @@ static real hop(int i)
 	real a = fr(T * (125 / 60.f) * .5f + (real)(i & 1) * .5f);
 	return 4 * a * (1 - a);
 }
+#ifndef SOFT                                    /* SOFT: in view space, in place() */
 static V part(int i, real x, real y, real z)
 {
 	return add(add(pose[i].o, mul(pose[i].r, x)), add(mul(pose[i].u, y), mul(pose[i].f, z)));
@@ -1178,6 +1188,7 @@ static V tip(int i)                             /* it droops when all is lost, a
 	real s = i ? 0 : sad;
 	return part(i, .36f + .05f * sn(T * 7 + i) * (1 - s) + .42f * s + (i ? 0 : .22f * (glad + win(14.62f, 14.85f, .04f, M)) * sn(T * 22)), 1.35f - .55f * s, 0);
 }
+#endif
 static void place(void)
 {
 	/* each circle has its own height to be seen from */
@@ -1215,6 +1226,9 @@ static void place(void)
 		k = (c == 3 ? .020f : .024f) * len(sub(m, camE));       /* far away they keep a size on the screen */
 		nsz[i] = (k > .28f ? k : .28f) * (1 + .4f * gHeart);
 
+#ifdef SOFT
+		viewi(tovi(m), ntipv[i]);
+#endif
 		if (nfade[i] <= 0 || (i && P < 2.6f)) { ntip[i] = m; continue; }    /* not drawn: no pose */
 		/* the pose: it sways, rocks and hops; the links hang on the tip of its antenna */
 		a = .35f * sn(T * 1.3f + i * 2) * (i ? 1 : 1 - .8f * sad) + conf * .5f * sn(T * 11 + i);
@@ -1224,6 +1238,24 @@ static void place(void)
 			b += .13f * sad + .03f * sad * sn(T * 17) * ss(.3f, 1, sn(T * 1.9f));
 			up += .8f * glad * hop(0) - .10f * sad;
 		}
+#ifdef SOFT
+		{
+			int ca = fixs(cs(a), 30), sa = fixs(sn(a), 30), s16 = km16(nsz[i]), k, tx, ty, nf = fixs(nfade[i], 16), up16 = fixs(up, 16);
+			int cbs = mulhi(fixs(cs(b), 30), s16) << 2, sbs = mulhi(fixs(sn(b), 30), s16) << 2;
+			int *o = npv[i][0], *rv = npv[i][1], *uv = npv[i][2], *fv = npv[i][3], *mv = ntipv[i], *t = ntv[i];
+			real sd = i ? 0 : sad;
+			rv[0] = mulhi(cbs, ca) << 2; rv[1] = sbs; rv[2] = -(mulhi(cbs, sa) << 2);
+			uv[0] = -(mulhi(sbs, ca) << 2); uv[1] = cbs; uv[2] = mulhi(sbs, sa) << 2;
+			fv[0] = mulhi(s16, sa) << 2; fv[1] = 0; fv[2] = mulhi(s16, ca) << 2;
+			tx = fixs(.36f + .05f * sn(T * 7 + i) * (1 - sd) + .42f * sd + (i ? 0 : .22f * (glad + win(14.62f, 14.85f, .04f, M)) * sn(T * 22)), 16);   /* tip() */
+			ty = fixs(1.35f - .55f * sd, 16);
+			for (k = 0; k < 3; k++) {
+				o[k] = mv[k] + mul16(uv[k], up16);
+				t[k] = o[k] + mul16(rv[k], tx) + mul16(uv[k], ty);
+				mv[k] += mul16(t[k] - mv[k], nf);
+			}
+		}
+#else
 		r = sub(mul(camR, cs(a)), mul(camF, sn(a)));
 		pose[i].f = mul(add(mul(camF, cs(a)), mul(camR, sn(a))), nsz[i]);
 		u = sub(mul(camU, cs(b)), mul(r, sn(b)));
@@ -1231,6 +1263,7 @@ static void place(void)
 		pose[i].u = mul(u, nsz[i]);
 		pose[i].o = add(m, mul(pose[i].u, up));
 		ntip[i] = mix(m, tip(i), nfade[i]);
+#endif
 	}
 }
 
@@ -1248,11 +1281,11 @@ static void heartlet(real x, real y, real r, int hue, real lvl)
 
 static int nn;
 #ifdef SOFT                                     /* the pose in the camera's frame, from node(): a corner is 9 multiplies */
-static int nvo[3], nvr[3], nvu[3], nvf[3];     /* view space, 1/16 m */
 static P2i npt(real x, real y, real z)
 {
 	int a = fixs(x, 16), b = fixs(y, 16), c = fixs(z, 16), v[3], k;
-	for (k = 0; k < 3; k++) v[k] = nvo[k] + mul16(nvr[k], a) + mul16(nvu[k], b) + mul16(nvf[k], c);
+	const int (*n)[3] = npv[nn];
+	for (k = 0; k < 3; k++) v[k] = n[0][k] + mul16(n[1][k], a) + mul16(n[2][k], b) + mul16(n[3][k], c);
 	return projvi(v);
 }
 #define NP2 P2i
@@ -1272,9 +1305,6 @@ static void node(int i, real lvl)
 
 	if (dist > fogfar * .95f || lvl <= .02f) return;
 	nn = i;
-#ifdef SOFT
-	viewi(tovi(pose[i].o), nvo); viewdi(pose[i].r, nvr); viewdi(pose[i].u, nvu); viewdi(pose[i].f, nvf);
-#endif
 	s = nsz[i];
 	px = s * H / dist;                      /* its half size on the screen */
 	/* the face: sad and alone, glad with friends, lost in the confusion */
@@ -1300,7 +1330,7 @@ static void node(int i, real lvl)
 	}
 	penw = 0;
 	for (j = 0; j < 4; j++) LINEP(q[j], q[j + 4], hue, lvl * 8);
-	a = npt(.36f, .7f, 0); b = PROJ(tip(i));
+	a = npt(.36f, .7f, 0); b = projvi(ntv[i]);
 	penw = s * .05f;
 	if (!i && sad > 0) { NP2 m = npt(.36f + .14f * sad, .7f + .33f, 0); LINEP(a, m, hue, lvl * 14); a = m; }
 	LINEP(a, b, hue, lvl * 14); penw = 0;
@@ -1477,9 +1507,17 @@ static void node(int i, real lvl)
 }
 #endif
 
+#ifdef SOFT
+static V ntipw(int i)                           /* the tip in the world, for say() and label() */
+{
+	int w[3];
+	unviewi(ntipv[i], w);
+	return v3(xfloat::mk(w[0], 0) / PRE_M, xfloat::mk(w[1], 0) / PRE_M, xfloat::mk(w[2], 0) / PRE_M);
+}
+#endif
 static void say(int i, const char *s, real from, real to)
 {
-	V p = add(ntip[i], mul(camU, nsz[i] * .5f));
+	V p = add(NTIP(i), mul(camU, nsz[i] * .5f));
 	real z = (real)H / 30.f, l = win(from, to, .03f, M);
 	P2 q;
 	if (l <= 0) return;
@@ -1495,7 +1533,7 @@ static void label(int i, real lvl)
 	P2 q;
 	if (age < 0 || R < 3.9f || R > 19.2f || (R > 12.2f && c < 3)) return;
 	if (N[i].hi && age < .42f) {                    /* everyone says hello in their own way */
-		q = proj(add(ntip[i], mul(camU, nsz[i] * .6f)));
+		q = proj(add(NTIP(i), mul(camU, nsz[i] * .6f)));
 		if (q.z > .1f) { pen = 1.5f; text(q.x - textw(N[i].hi, z * 1.5f) * .5f, q.y, z * 1.5f, N[i].hi, ftoi(age * 160), N[i].hue, 15 * lvl * (1 - ss(.3f, .42f, age))); pen = 1; }
 	}
 	l = 14 - age * 14; if (l < 5) l = 5;
@@ -1757,11 +1795,16 @@ static int visv(const int *v)
 	d = dot(p, gEv); c = (gEl - d) * gTan;
 	return dot(p, p) - d * d > c * c * 1.0002f ? 65536 : w;
 }
-static int rlen(const int *q, int r)            /* |q| by Newton from r, a guess near it */
+static int rlen(const int *q, int r)            /* |q| by Newton from r, a guess near it; 0: none */
 {
 	unsigned long long s = (long long)q[0] * q[0] + (long long)q[1] * q[1] + (long long)q[2] * q[2];
 	int i;
-	if (r <= 0) r = 1 << 20;
+	if (!s) return 0;
+	if (r <= 0) {                               /* .6 of the sum of the sides: within -40..+4 % */
+		unsigned u = (unsigned)(q[0] < 0 ? -q[0] : q[0]) + (unsigned)(q[1] < 0 ? -q[1] : q[1]) + (unsigned)(q[2] < 0 ? -q[2] : q[2]);
+		r = (int)((u >> 1) + (u >> 3) - (u >> 5));
+		if (r <= 0) r = 1;
+	}
 	for (i = 0; i < 6; i++) {
 		int n = (int)(((unsigned)r + xf_divu((unsigned)(s >> 32), (unsigned)s, r)) >> 1), e = n - r;
 		r = n;
@@ -1789,10 +1832,9 @@ static void links(void)
 	viewi(gc, gcv); viewd30(gEi, gev); viewd30(y30, gyv); gEv = toview(gE);
 	for (i = 0; i < NL; i++) {
 		int na = L[i].a, nb = L[i].b, ca = circle(na), cb = circle(nb), c = ca > cb ? ca : cb, n = c == 3 ? (LOD ? 8 : 14) : LOD ? 5 : 8;
-		real cut = c == 3 ? 99 : 12.12f + .6f * hash(i + 30), g, h, l = 10, zz, f;
-		int ha = N[na].hue, hb = N[nb].hue, bad = c < 3 && R > 12 && R < cut, hi, g16, l8, f0, f1;
-		V a = ntip[na], b = ntip[nb];
-		Vi ai, bi;
+		real cut = c == 3 ? 99 : 12.12f + .6f * hash(i + 30), g, l = 10, f;
+		int ha = N[na].hue, hb = N[nb].hue, bad = c < 3 && R > 12 && R < cut, hi, g16, l8, f0, f1, h, k, m[3];
+		const int *a = ntipv[na], *b = ntipv[nb];
 		P2i p, q;
 
 		if (R < L[i].on || (R > cut + .06f && R < L[i].re)) continue;
@@ -1802,24 +1844,22 @@ static void links(void)
 		if (f <= .05f) continue;
 		g = ss(0, c ? .1f : .06f, R - (R >= L[i].re ? L[i].re : L[i].on));
 		if (R > cut && R < L[i].re) g = 1 - (R - cut) / .06f;   /* it snaps back */
-		h = len(sub(b, a)); zz = len(sub(mix(a, b, .5f), camE));
-		if (zz - h * .5f > fogfar) continue;
+		for (k = 0; k < 3; k++) { lva[k] = a[k]; ldv[k] = b[k] - a[k]; m[k] = a[k] + (ldv[k] >> 1); }
+		h = rlen(ldv, 0);
+		if (rlen(m, 0) - h / 2 > fogf16) continue;
 		gRound16 = c ? fixs(1 - gHeart, 16) : 0;
-		if (gRound16 > 0) { gRai = km16(len(sub(a, GC))); gRbi = km16(len(sub(b, GC))); }
-		ai = tovi(a); bi = tovi(b);
-		{                                       /* the whole arc off screen: within h (the chord) of its middle, as the Earth bends a world link
-			                                   by up to .2 h and it hangs .16 h; the packets on it */
-			Vi m = { (ai.x >> 1) + (bi.x >> 1), (ai.y >> 1) + (bi.y >> 1), (ai.z >> 1) + (bi.z >> 1) };
-			if (!seeni(m, km16(h), 8)) continue;
+		if (gRound16 > 0) {
+			int qa[3] = { a[0] - gcv[0], a[1] - gcv[1], a[2] - gcv[2] }, qb[3] = { b[0] - gcv[0], b[1] - gcv[1], b[2] - gcv[2] };
+			gRai = rlen(qa, RE16); gRbi = rlen(qb, RE16);
 		}
-		h *= c == 3 ? .16f : .22f;
-		hi = km16(h); g16 = fixs(g, 16);
+		/* the whole arc off screen: within h (the chord) of its middle, as the Earth bends a world link
+		   by up to .2 h and it hangs .16 h; the packets on it */
+		if (!seenv(m, h, 8)) continue;
+		hi = mul16(h, c == 3 ? 10486 : 14418);          /* .16, .22 */
+		g16 = fixs(g, 16);
 		l = (l + 5 * eKick) * f; l8 = fixs(l, 8);
 		pen = 1.5f + 1.2f * eKick * f; penw = c ? 0 : .03f;     /* the beat runs through the wires */
-		{
-			int d[3] = { bi.x - ai.x, bi.y - ai.y, bi.z - ai.z };
-			viewi(ai, lva); viewd30(d, ldv); lr = gRai;
-		}
+		lr = gRai;
 		f0 = visv(lva); if (f0 > 0) p = projvi(lva);
 		for (j = 1; j <= n; j++, p = q, f0 = f1) {
 			int w[3];

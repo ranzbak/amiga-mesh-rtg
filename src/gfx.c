@@ -162,7 +162,7 @@ P2i lo(int dx, int dy, int dz)
 /* a whole object by the view: a sphere against the four sides and the near plane, so none of its
    lines is set up or projected when it is off screen. Conservative: r * 2 covers the sphere's
    slant to a side up to 60 degrees off the axis, s pixels the pens and text, the shear its band */
-static int seenv(const int *v, int r, int s)
+int seenv(const int *v, int r, int s)
 {
 	int ax = v[0] < 0 ? -v[0] : v[0], ay = v[1] < 0 ? -v[1] : v[1];
 	if (v[2] + r <= NEARI) return 0;        /* behind */
@@ -179,6 +179,11 @@ int outi(const int *v)
 	if (v[0] < -xl) o = 1; else if (v[0] > xl) o = 2;
 	if (v[1] < -yl) o |= 4; else if (v[1] > yl) o |= 8;
 	return o;
+}
+void unviewi(const int *v, int *o)
+{
+	int k;
+	for (k = 0; k < 3; k++) { int c[3] = { cax[0][k], cax[1][k], cax[2][k] }; o[k] = eyei[k] + dotv(v[0], v[1], v[2], c); }
 }
 void viewd30(const int *d, int *o) { o[0] = dotv(d[0], d[1], d[2], cax[0]); o[1] = dotv(d[0], d[1], d[2], cax[1]); o[2] = dotv(d[0], d[1], d[2], cax[2]); }
 int seeni(Vi p, int r, int s) { int v[3]; viewi(p, v); return seenv(v, r, s); }

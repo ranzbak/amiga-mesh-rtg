@@ -555,3 +555,25 @@ in a point. The packets use the same points (not interpolated on the polyline: t
 | bench parts | 311.5 ms | 297.7 / 297.8 ms (-4.4 %) |
 | links | 72.1 ms | 58.6 / 58.7 ms |
 | soft vs float (99 frames, no AA) | median 0.00 %, worst 1.38 % (frame 49) | the same |
+
+### Proposal 7: the nodes' pose in view space
+
+`place()` builds the pose in view space, where the camera's axes are the unit axes: `r = nsz (cb ca,
+sb, -cb sa)`, `u = nsz (-sb ca, cb, sb sa)`, `f = nsz (sa, 0, ca)` (2.30 sines, 1/16 m), the body's
+middle and the antenna tip by additions. Only the foot goes through `viewi`. `node()` no longer turns
+the pose (`viewi` + 3 `viewdi`), the links take their ends from the view-space tips (lengths by the
+Newton root of proposal 6 from a guess of 0.6 x the sum of the sides, the cull by `seenv`), and
+`say()`/`label()` take the tip back to the world (`unviewi`, the transposed axes) when they show. The
+world pose is gone from the copy without FPU. The affine projection for far nodes and one fog a
+node were not built: measured next with the rest of the node's lines (proposal 3c).
+
+| | before | after (2 runs) |
+|---|---|---|
+| bench parts | 297.7 ms | 276.7 / 276.8 ms (-7.1 %) |
+| camera+place | 37.3 ms | 29.8 ms |
+| links | 58.6 ms | 49.7 ms |
+| nodes (labels in it) | 54.1 ms | 49.0 / 49.2 ms |
+| soft vs float (99 frames, no AA) | median 0.00 %, worst 1.38 % (frame 49) | the same |
+
+A first build had `node()`'s antenna still from the world pose (`tip()`): median 3.25 %, worst
+24.28 % (frame 51); the antenna now comes from the view-space tip.
