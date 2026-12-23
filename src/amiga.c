@@ -212,17 +212,19 @@ static struct ScreenBuffer *sb[3];
 static ULONG lut[1 + 768 + 1];
 static UWORD *blank;
 static void *fbmem;
-static int aga;                                 /* no Picasso96: 8 bitplanes */
+static int aga;                                 /* no Picasso96: 8 bitplanes (4 on the blitter path) */
+static int depth = 8;
 static u8 *was[3];                              /* AGA: a 32 pixel block of this buffer is not black */
 
 static void palette_of(const u8 *p)
 {
 	static u8 last[768];                    /* what the screen has */
-	int i;
-	for (i = 0; i < 768 && p[i] == last[i]; i++) ;
-	if (i == 768) return;
-	lut[0] = 256L << 16;
-	for (i = 0; i < 768; i++) lut[1 + i] = (last[i] = p[i]) * 0x01010101UL;
+	int i, n = 3 << depth;
+	for (i = 0; i < n && p[i] == last[i]; i++) ;
+	if (i == n) return;
+	lut[0] = (ULONG)n / 3 << 16;
+	for (i = 0; i < n; i++) lut[1 + i] = (last[i] = p[i]) * 0x01010101UL;
+	lut[1 + n] = 0;
 	LoadRGB32(&scr->ViewPort, lut);
 }
 
@@ -241,7 +243,7 @@ static void blitter(int b)
 		if (own) show(bshow, lpal[blist]);
 		else { while (!ChangeScreenBuffer(scr, sb[bshow])) WaitTOF(); palette_of(lpal[blist]); }
 	}
-	layer_palette(pal, lpal[dl_cur]);
+	layer_palette(pal, dl[dl_cur], dl_n[dl_cur], lpal[dl_cur]);      /* first: it gives the node lines their planes */
 	bq_start(sb[b]->sb_BitMap, dl[dl_cur], dl_n[dl_cur], by0[b], by1[b], bmask[b], u);     /* u: what it will need cleared, three frames on */
 	by0[b] = u[0]; by1[b] = u[1]; bmask[b] = u[2];
 	bshow = b; blist = dl_cur; dl_cur ^= 1;
@@ -547,8 +549,9 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	else if (fpu) { f881_gfx_init(); f881_scene_init(); }
 	else { soft_gfx_init(); soft_scene_init(); }
 
-	lut[0] = 256L << 16;
-	scr = OpenScreenTags(NULL, SA_DisplayID, id, SA_Width, W, SA_Height, H, SA_Depth, 8, SA_Type, CUSTOMSCREEN,
+	if (bl) depth = LAYER_PLANES;
+	lut[0] = 1UL << depth << 16;
+	scr = OpenScreenTags(NULL, SA_DisplayID, id, SA_Width, W, SA_Height, H, SA_Depth, depth, SA_Type, CUSTOMSCREEN,
 			     SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Draggable, FALSE, SA_Colors32, (ULONG)lut,
 			     SA_Title, (ULONG)"Mesh", TAG_DONE);
 	if (!scr) return "Cannot open the screen.";
@@ -565,7 +568,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	if (bl) {                               /* every buffer cleared once, all its planes */
 		if (!bq_init()) return "No signal.";
 		dl_keep = 1;
-		for (i = 0; i < 3; i++) { by0[i] = 0; by1[i] = H - 1; bmask[i] = 255; }
+		for (i = 0; i < 3; i++) { by0[i] = 0; by1[i] = H - 1; bmask[i] = (1 << depth) - 1; }
 	}
 	InitRastPort(&rp);
 	SetAPen(&rp, 0);

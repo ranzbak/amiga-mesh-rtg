@@ -1,7 +1,7 @@
 /* layer_test: the blitter line set-up (blit_setup) through the PC model (model_line) against a plain
    Bresenham with the blitter's rule (first pixel drawn, error 4 dmin - 2 dmax, a minor step at error
    >= 0), every octant, lengths 0 to 300, the edges of 320 x 200 and 320 x 256; the plane values and the
-   palette of the layers against the plan's tables. Exit 1 on a difference. */
+   palette of the layers (4 planes) against small cases. Exit 1 on a difference. */
 #include <stdio.h>
 #include <string.h>
 #include "../src/layers.h"
@@ -49,35 +49,32 @@ int main(void)
 	}
 	line(0, 0, 0, 0); line(319, 255, 319, 255); line(319, 0, 0, 255); line(0, 255, 319, 0); n += 4;
 	printf("%d lines: blitter model %s\n", n, bad ? "DIFFERS" : "ok");
-	{	/* plane values: map 3 steps from level 2, links 3 values, nodes 13 hues from level 4 */
-		static const struct { unsigned char layer, hue, lvl, v; } t[] = {
-			{ LY_MAP, 0, 1, 0 }, { LY_MAP, 0, 2, 1 }, { LY_MAP, 13, 5, 1 }, { LY_MAP, 0, 6, 2 }, { LY_MAP, 0, 10, 2 }, { LY_MAP, 11, 11, 3 }, { LY_MAP, 0, 15, 3 },
-			{ LY_LINK, 3, 1, 0 }, { LY_LINK, 3, 2, 4 }, { LY_LINK, 3, 8, 4 }, { LY_LINK, 3, 9, 8 }, { LY_LINK, 10, 2, 12 }, { LY_LINK, 10, 15, 12 },
-			{ LY_NODE, 0, 3, 0 }, { LY_NODE, 0, 4, 16 }, { LY_NODE, 1, 15, 32 }, { LY_NODE, 10, 9, 11 << 4 }, { LY_NODE, 11, 9, 16 },
-			{ LY_NODE, 12, 9, 12 << 4 }, { LY_NODE, 13, 9, 16 }, { LY_NODE, 14, 9, 16 }, { LY_NODE, 15, 9, 13 << 4 },
-		};
-		int vb = 0;
-		for (i = 0; i < (int)(sizeof t / sizeof *t); i++) {
-			DLine l = { 0, 0, 0, 0, t[i].hue, t[i].lvl, t[i].layer, 1 };
-			if (layer_value(&l) != t[i].v) { printf("layer_value(layer %d, hue %d, level %d) = %d, not %d\n", t[i].layer, t[i].hue, t[i].lvl, layer_value(&l), t[i].v); vb = bad = 1; }
-		}
-		printf("plane values: %s\n", vb ? "DIFFER" : "ok");
-	}
-	{	/* the palette: each entry is the pal[] colour of the plan's table */
+	{	/* plane values and palette: map plane 0, links plane 1, nodes in planes 2-3 by the frame's votes;
+		   each case: the list, the values its lines get, and the pal[] entry (hue * 16 + level) of colours 1, 2, 4, 8, 12 */
 		static unsigned char pal[768], out[768];
-		int vb = 0;
+		static const struct { DLine l[6]; int n, v[6], e[5]; } t[] = {
+			{ { { 0, 0, 0, 0, 0, 5, LY_MAP, 1 }, { 0, 0, 0, 0, 0, 9, LY_MAP, 1 }, { 0, 0, 0, 0, 10, 8, LY_LINK, 1 }, { 0, 0, 0, 0, 3, 1, LY_LINK, 1 },
+			    { 0, 0, 0, 0, 0, 9, LY_NODE, 1 }, { 0, 0, 0, 0, 1, 9, LY_NODE, 1 } }, 6, { 1, 1, 2, 0, 8, 4 },
+			  { 0 * 16 + 7, 10 * 16 + 14, 1 * 16 + 13, 12 * 16 + 13, 1 * 16 + 13 } },
+			{ { { 0, 0, 0, 0, 10, 9, LY_LINK, 1 }, { 0, 0, 0, 0, 3, 9, LY_LINK, 1 }, { 0, 0, 0, 0, 3, 9, LY_LINK, 1 },
+			    { 0, 0, 0, 0, 5, 9, LY_NODE, 1 }, { 0, 0, 0, 0, 7, 9, LY_NODE, 1 }, { 0, 0, 0, 0, 7, 3, LY_NODE, 1 } }, 6, { 2, 2, 2, 4, 12, 0 },     /* a tie: the lower hue first */
+			  { 0 * 16 + 9, 2 * 16 + 12, 5 * 16 + 13, 12 * 16 + 13, 7 * 16 + 13 } },
+			{ { { 0, 0, 0, 0, 3, 12, LY_LINK, 1 }, { 0, 0, 0, 0, 12, 9, LY_NODE, 1 }, { 0, 0, 0, 0, 13, 9, LY_NODE, 1 } }, 3, { 2, 8, 8 },
+			  { 0 * 16 + 9, 2 * 16 + 12, 12 * 16 + 13, 12 * 16 + 13, 12 * 16 + 13 } },
+		};
+		int vb = 0, k, j;
 		for (i = 0; i < 768; i++) pal[i] = i * 7 + i / 3;
-		layer_palette(pal, out);
-		for (i = 0; i < 256; i++) {
-			int nn = i >> 4, k = i >> 2 & 3, m = i & 3, h = -1, l = 0, c;
-			static const int nh[14] = { 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15 };
-			if (nn) { if (nn < 14) { h = nh[nn]; l = 13; } }
-			else if (k) { h = k == 3 ? 10 : 2; l = k == 3 ? 14 : k == 2 ? 12 : 7; }
-			else if (m) { h = 0; l = m == 1 ? 5 : m == 2 ? 9 : 13; }
-			for (c = 0; c < 3; c++) if (out[i * 3 + c] != (h < 0 ? 0 : pal[(h * 16 + l) * 3 + c])) vb = 1;
+		for (k = 0; k < 3; k++) {
+			layer_palette(pal, t[k].l, t[k].n, out);
+			for (j = 0; j < t[k].n; j++)
+				if (layer_value(&t[k].l[j]) != t[k].v[j]) { printf("case %d line %d: value %d, not %d\n", k, j, layer_value(&t[k].l[j]), t[k].v[j]); vb = 1; }
+			for (i = 0; i < 256; i++) {
+				int v = i & 15, e = !v ? -1 : v == 1 ? t[k].e[0] : v < 4 ? t[k].e[1] : t[k].e[2 + (v >> 2) - 1], c;
+				for (c = 0; c < 3; c++) if (out[i * 3 + c] != (e < 0 ? 0 : pal[e * 3 + c])) { if (!vb) printf("case %d colour %d differs\n", k, i); vb = 1; }
+			}
 		}
 		if (vb) bad = 1;
-		printf("palette: %s\n", vb ? "DIFFERS" : "ok");
+		printf("plane values and palette: %s\n", vb ? "DIFFER" : "ok");
 	}
 	return bad;
 }

@@ -3,20 +3,31 @@
 #include "layers.h"
 
 enum { GREY, AMBER, TEAL, BLUE, GREEN, MAGENTA, VIOLET, ORANGE, YELLOW, PINK, RED, SEA, TEXT, LAND, CITY, TEAR };  /* scene.c's hues */
-const unsigned char node_v[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1, 12, 1, 1, 13 };   /* SEA, LAND, CITY as GREY */
-static const unsigned char node_hue[14] = { 0, GREY, AMBER, TEAL, BLUE, GREEN, MAGENTA, VIOLET, ORANGE, YELLOW, PINK, RED, TEXT, TEAR };
+unsigned char layer_node[16];
 
-void layer_palette(const unsigned char *pal, unsigned char *out)
+void layer_palette(const unsigned char *pal, const DLine *l, int n, unsigned char *out)
 {
-	static const unsigned char grey[3] = { 5, 9, 13 };
-	int i, c;
-	for (i = 0; i < 256; i++) {
-		int n = i >> 4, k = i >> 2 & 3, m = i & 3, e = -1;
-		if (n) e = n < 14 ? node_hue[n] * 16 + 13 : -1;
-		else if (k) e = k == 3 ? RED * 16 + 14 : TEAL * 16 + (k == 2 ? 12 : 7);
-		else if (m) e = GREY * 16 + grey[m - 1];
-		for (c = 0; c < 3; c++) out[i * 3 + c] = e < 0 ? 0 : pal[e * 3 + c];
-	}
+	static const unsigned short white = 1 << GREY | 1 << TEXT | 1 << SEA | 1 << LAND | 1 << CITY | 1 << TEAR;   /* the node layer's white and grey */
+	long votes[16] = { 0 }, red = 0, links = 0, lsum = 0, msum = 0, maps = 0;
+	int e[16], i, c, h1 = -1, h2 = -1;
+	for (; n--; l++)
+		if (l->layer == LY_MAP) { if (l->lvl >= 2) { msum += l->lvl; maps++; } }
+		else if (l->layer == LY_LINK) { if (l->lvl >= 2) { red += l->hue == RED; lsum += l->lvl; links++; } }
+		else if (l->lvl >= 4) votes[l->hue & 15]++;
+	for (i = 0; i < 16; i++)                                /* the two coloured hues with most lines */
+		if (!(white >> i & 1) && votes[i]) {
+			if (h1 < 0 || votes[i] > votes[h1]) { h2 = h1; h1 = i; }
+			else if (h2 < 0 || votes[i] > votes[h2]) h2 = i;
+		}
+	for (i = 0; i < 16; i++) layer_node[i] = i == h1 ? 4 : i == h2 ? 12 : white >> i & 1 || h1 < 0 ? 8 : 4;   /* further hues: the main one */
+	if (h1 < 0) h1 = TEXT;
+	if (h2 < 0) h2 = h1;
+	e[0] = -1;
+	e[1] = GREY * 16 + (maps ? msum / maps : 9);
+	e[2] = e[3] = 2 * red > links ? RED * 16 + 14 : TEAL * 16 + (links && lsum / links >= 9 ? 12 : 7);
+	for (i = 4; i < 16; i++) e[i] = (i < 8 ? h1 : i < 12 ? TEXT : h2) * 16 + 13;
+	for (i = 0; i < 256; i++)
+		for (c = 0; c < 3; c++) out[i * 3 + c] = e[i & 15] < 0 ? 0 : pal[e[i & 15] * 3 + c];
 }
 
 void model_line(const BlitLine *b, unsigned char *plane, int bpr)

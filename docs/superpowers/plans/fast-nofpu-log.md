@@ -863,3 +863,40 @@ No guru in any run. F10: FS-UAE in Xephyr passes F10 from xdotool only now and t
 just as in ours (1 of 3 in both, also held 0.3 s); ESC goes through the same branch of the handler
 (`key()`), so F10 is not shown separately. Run 8 of the first Shell test said "No signal.": the signals
 fix above. `tools/test.sh` and `baseline.sh check`: ok.
+
+## 4 bitplanes on the no-FPU AGA path
+
+Paul's call: 3 planes (one plane a layer) were too ugly; the 3-plane screenshots
+($S/p3/cmp_p*.png) had every node in one hue (the title MESH amber, all cities yellow, the heart all
+red) and one map grey. Next: 4 planes, 16 colours, priority stays in the palette.
+
+Two layouts, blits a frame from the PC model (every 16th tick, `layer_draw` counted per plane):
+
+| | 8 planes | A: map 1, links 1, nodes 2 | B: map 2, links 1, nodes 1 |
+|---|---|---|---|
+| mean blits a frame | 1102 | 885 | 882 |
+| pattern 11 | 2232 | 1876 | 1807 |
+| pattern 21 | 2208 | 1557 | 1668 |
+
+The blits are the same, so the look decided: A. In A the node planes hold three colours a frame:
+the white/grey group (GREY, TEXT, SEA, LAND, CITY, TEAR) as value 8, the hue most nodes have as 4, the
+second hue as 12 (two blits), the rest fall to 4. So the title and the faces stay white, the words stay
+white, and two node hues show. B keeps three map greys but makes the title amber and all nodes one hue.
+The map in A is one grey at the map lines' mean level; the links are red when red links outnumber the
+rest 2:1, else teal. `layer_palette()` builds the 16 colours from the frame's draw list and is called
+before the list is drawn. Screenshots (8 planes | A | B) of patterns 0, 6, 11, 21, 24:
+`$S/p4/cmp_p{0,6,11,21,24}.png`. The FPU copies stay at 8 planes.
+
+Emulator pictures: `BENCH SHOW NOFPU AGA` with A vs the PC model: 0.00-1.46 % (the same as 8 planes).
+
+Speed (e4, whole demo `STATS NOFPU AGA`): 639 -> 662 frames; to the screen 56 -> 46 ms a frame; blitter
+per pattern -10 to -25 %; cpu -1 to -6 % (fewer planes to clear, set up and wait on):
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fps at 28 MHz | 6.2 | 7.1 | 6.1 | 4.5 | 3.7 | 3.9 | 4.8 | 3.7 | 2.4 | 2.3 | 2.2 | 1.8 | 2.2 | 4.2 | 4.6 | 4.2 | 2.4 | 2.7 | 2.7 | 2.6 | 2.0 | 1.8 | 2.3 | 2.3 | 2.4 |
+| cpu ms, 4 planes | 162 | 138 | 162 | 222 | 260 | 259 | 206 | 275 | 405 | 422 | 453 | 541 | 443 | 231 | 216 | 235 | 396 | 374 | 365 | 371 | 486 | 550 | 434 | 417 | 424 |
+| fps 50 MHz est. | 11.1 | 12.9 | 11.1 | 8.0 | 6.8 | 6.8 | 8.6 | 6.4 | 4.4 | 4.2 | 3.9 | 3.3 | 4.0 | 7.7 | 8.3 | 7.6 | 4.5 | 4.7 | 4.9 | 4.8 | 3.6 | 3.2 | 4.1 | 4.2 | 4.2 |
+
+`BENCH NOFPU AGA`: 198 -> 193, 193/50 s. `tools/test.sh` (new `layer_test` cases for the values and
+the palette) and `baseline.sh check`: ok.

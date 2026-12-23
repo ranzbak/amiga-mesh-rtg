@@ -73,8 +73,8 @@ int main(int argc, char **argv)
 					fprintf(stderr, "line outside the screen: %d,%d %d,%d w %d\n", l->x0, l->y0, l->x1, l->y1, l->w); return 2;
 				}
 			}
+			layer_palette(pal, dl[dl_cur], dl_n[dl_cur], lp);      /* first: it gives the node lines their planes */
 			layer_draw(dl[dl_cur], dl_n[dl_cur], pp, bpr);
-			layer_palette(pal, lp);
 			for (i = 0; i < W * H; i++) {
 				int v = 0;
 				for (p = 0; p < 8; p++) v |= (pl[p][i >> 3] >> (7 - (i & 7)) & 1) << p;

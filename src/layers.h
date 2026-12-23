@@ -1,22 +1,27 @@
-/* AGA without FPU: the draw list (dlist.h) as blitter lines in 8 bitplanes, three layers of planes:
-   the map (planes 0-1), the links (2-3), the nodes (4-7). A line sets its value's bits with one OR line
-   blit a plane; the palette lets the top layer win. Shared by the Amiga (blit.c) and the PC (host,
-   tools/layer_test.c): the PC model draws the same pixels as the blitter. */
+/* AGA without FPU: the draw list (dlist.h) as blitter lines in 4 bitplanes (16 colours): the map in
+   plane 0, the links in plane 1, the nodes, words and logos in planes 2-3 with three colours a frame:
+   the main hue (4), white and grey (8), a second hue (12, two blits). A line is one OR line blit a plane
+   of its value; the palette lets the top layer win (layer_palette). Shared by the Amiga (blit.c) and the
+   PC (host, tools/layer_test.c): the PC model draws the same pixels as the blitter. */
 #ifndef LAYERS_H
 #define LAYERS_H
 #include "dlist.h"
-extern const unsigned char node_v[16];   /* a node hue's value, layers.c */
-static inline int layer_value(const DLine *l)       /* the 8-bit plane value of a line, 0: not drawn */
+#define LAYER_PLANES 4
+extern unsigned char layer_node[16];    /* a node hue's value this frame: layer_palette() sets it */
+static inline int layer_value(const DLine *l)       /* the plane bits of a line, 0: not drawn */
 {
 	int v = l->lvl;
 	switch (l->layer) {
-	case LY_MAP:  return v < 2 ? 0 : v >= 11 ? 3 : v >= 6 ? 2 : 1;
-	case LY_LINK: return v < 2 ? 0 : (l->hue == 10 /* RED */ ? 3 : v >= 9 ? 2 : 1) << 2;
-	default:      return v < 4 ? 0 : node_v[l->hue & 15] << 4;
+	case LY_MAP:  return v < 2 ? 0 : 1;
+	case LY_LINK: return v < 2 ? 0 : 2;
+	default:      return v < 4 ? 0 : layer_node[l->hue & 15];
 	}
 }
 
-void layer_palette(const unsigned char *pal, unsigned char *out768);   /* 256 colours from the 16x16 pal[] */
+/* the 16 colours (repeated to 256) from the 16x16 pal[] and the list, and layer_node[]: call it before
+   the list is drawn. The map grey at its lines' mean level; links red when most are red (else teal); the
+   node layer's two coloured hues with most lines, white and grey for words, faces and grey figures */
+void layer_palette(const unsigned char *pal, const DLine *l, int n, unsigned char *out768);
 typedef struct { unsigned short con0, con1, size, apt, amod, bmod; long cpt_off; } BlitLine;  /* one plane's register set */
 /* BLTCON1 bits 4..2 (SUD, SUL, AUL): x major: sometimes up/down, y up: SUL, x left: AUL;
    y major: sometimes left/right, x left: SUL, y up: AUL */
