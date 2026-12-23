@@ -1738,41 +1738,55 @@ static V arc(V a, V b, real t, real h)
 }
 #endif
 #ifdef SOFT
-/* vis() for a point of the integer world, 0..1 in 16.16: the cone test only where vissi() is not 1 */
-static int visi(Vi p)
+/* the links in view space (proposal 6 of docs/maths-nofpu.md): a link's ends are turned once, its points
+   are a + t (b - a) there, bent by the Earth's round or lifted by the hang; no point goes through viewi() */
+static int gcv[3], gev[3], gyv[3];              /* a frame: the Earth's centre, the eye's direction and up, in view space */
+static V gEv;
+static int lva[3], ldv[3], lr;                  /* a link: a and b - a in view space, |q| of its last point */
+/* vis() of a view point, 0..1 in 16.16: the cone test only where the plane's is not 1 */
+static int visv(const int *v)
 {
-	int v = vissi(&p.x);
-	V q;
+	int q[3] = { v[0] - gcv[0], v[1] - gcv[1], v[2] - gcv[2] }, w;
+	V p;
 	real d, c;
-	if (v >= 65536) return v;
-	q = v3(xfloat::mk(p.x, 0) / PRE_M, xfloat::mk(p.y + RE16, 0) / PRE_M, xfloat::mk(p.z, 0) / PRE_M);
-	d = dot(q, gE); c = (gEl - d) * gTan;
-	return dot(q, q) - d * d > c * c * 1.0002f ? 65536 : v;
+	if (!vison) return 65536;
+	w = dot30(q[0], q[1], q[2], gev) - gLim4;
+	w = w <= 0 ? 0 : w >= gLimq ? 65536 : mul16(w, visk);
+	if (w >= 65536) return w;
+	p = v3(xfloat::mk(q[0], 0) / PRE_M, xfloat::mk(q[1], 0) / PRE_M, xfloat::mk(q[2], 0) / PRE_M);
+	d = dot(p, gEv); c = (gEl - d) * gTan;
+	return dot(p, p) - d * d > c * c * 1.0002f ? 65536 : w;
 }
-static int leni(const int *q)                  /* |q|, q in 1/16 m */
+static int rlen(const int *q, int r)            /* |q| by Newton from r, a guess near it */
 {
-	real x = xfloat::mk(q[0], 0), y = xfloat::mk(q[1], 0), z = xfloat::mk(q[2], 0);
-	return fixs(sqrtr(x * x + y * y + z * z), 0);
-}
-static int gRound16, gRai, gRbi;               /* arci(): gRound, the radii of the ends in 1/16 m */
-static Vi arci(Vi a, Vi b, int t, int h)       /* arc() in integers: t in 16.16, h in 1/16 m */
-{
-	Vi p = { a.x + mul16(b.x - a.x, t), a.y + mul16(b.y - a.y, t), a.z + mul16(b.z - a.z, t) };
-	h = mul16(h, mul16(t << 2, 65536 - t));
-	if (gRound16 > 0) {
-		int q[3] = { p.x, p.y + RE16, p.z }, r = leni(q), k = gRai + mul16(gRbi - gRai, t) + h;
-		if (r <= 0) return p;
-		p.x += mul16(muldiv(q[0], k, r) - p.x, gRound16);
-		p.y += mul16(muldiv(q[1], k, r) - RE16 - p.y, gRound16);
-		p.z += mul16(muldiv(q[2], k, r) - p.z, gRound16);
-		return p;
+	unsigned long long s = (long long)q[0] * q[0] + (long long)q[1] * q[1] + (long long)q[2] * q[2];
+	int i;
+	if (r <= 0) r = 1 << 20;
+	for (i = 0; i < 6; i++) {
+		int n = (int)(((unsigned)r + xf_divu((unsigned)(s >> 32), (unsigned)s, r)) >> 1), e = n - r;
+		r = n;
+		if (e >= -1 && e <= 1) break;
 	}
-	p.y += h;
-	return p;
+	return r;
+}
+static int gRound16, gRai, gRbi;               /* arcv(): gRound, the radii of the ends in 1/16 m */
+static void arcv(int t, int h, int *o)         /* arc() in view space: t in 16.16, h in 1/16 m */
+{
+	int k;
+	h = mul16(h, mul16(t << 2, 65536 - t));
+	for (k = 0; k < 3; k++) o[k] = lva[k] + mul16(ldv[k], t);
+	if (gRound16 > 0) {
+		int q[3] = { o[0] - gcv[0], o[1] - gcv[1], o[2] - gcv[2] }, e;
+		lr = rlen(q, lr);
+		e = muldiv(gRai + mul16(gRbi - gRai, t) + h - lr, gRound16 << 12, lr);   /* (k / r - 1) gRound, 4.28 */
+		for (k = 0; k < 3; k++) o[k] += mulhi(q[k], e) << 4;
+	} else for (k = 0; k < 3; k++) o[k] += mulhi(h, gyv[k]) << 2;
 }
 static void links(void)
 {
-	int i, j, cu[3] = { fixs(camU.x, 30), fixs(camU.y, 30), fixs(camU.z, 30) };
+	int i, j, y30[3] = { 0, 1 << 30, 0 };
+	Vi gc = { 0, -RE16, 0 };
+	viewi(gc, gcv); viewd30(gEi, gev); viewd30(y30, gyv); gEv = toview(gE);
 	for (i = 0; i < NL; i++) {
 		int na = L[i].a, nb = L[i].b, ca = circle(na), cb = circle(nb), c = ca > cb ? ca : cb, n = c == 3 ? (LOD ? 8 : 14) : LOD ? 5 : 8;
 		real cut = c == 3 ? 99 : 12.12f + .6f * hash(i + 30), g, h, l = 10, zz, f;
@@ -1802,14 +1816,16 @@ static void links(void)
 		hi = km16(h); g16 = fixs(g, 16);
 		l = (l + 5 * eKick) * f; l8 = fixs(l, 8);
 		pen = 1.5f + 1.2f * eKick * f; penw = c ? 0 : .03f;     /* the beat runs through the wires */
-		f0 = visi(ai); if (f0 > 0) p = proji(ai);
+		{
+			int d[3] = { bi.x - ai.x, bi.y - ai.y, bi.z - ai.z };
+			viewi(ai, lva); viewd30(d, ldv); lr = gRai;
+		}
+		f0 = visv(lva); if (f0 > 0) p = projvi(lva);
 		for (j = 1; j <= n; j++, p = q, f0 = f1) {
-			Vi w = arci(ai, bi, g16 * j / n, hi);
-			if (bad) {
-				int d = mul16(hi, fixs(.6f * eKick * (hash(i + j + (int)(mod_ticks / 3)) - .5f), 16));
-				w.x += mulhi(d, cu[0]) << 2; w.y += mulhi(d, cu[1]) << 2; w.z += mulhi(d, cu[2]) << 2;
-			}
-			f1 = visi(w); if (f1 > 0) q = proji(w);      /* a hidden point: no line has it */
+			int w[3];
+			arcv(g16 * j / n, hi, w);
+			if (bad) w[1] += mul16(hi, fixs(.6f * eKick * (hash(i + j + (int)(mod_ticks / 3)) - .5f), 16));   /* along the camera's up */
+			f1 = visv(w); if (f1 > 0) q = projvi(w);      /* a hidden point: no line has it */
 			if (f0 <= 0 || f1 <= 0) continue;
 			linepi(p, q, bad && ((mod_ticks / 4 + i) & 3) ? RED : j * 2 <= n ? ha : hb, mul16(l8, f0 < f1 ? f0 : f1));
 		}
@@ -1819,11 +1835,12 @@ static void links(void)
 		pen = 3;
 		for (j = 0; j < (bad ? 3 : 1); j++) {
 			real t = fr(T * (125 / 60.f) * (bad ? 1.5f : .5f) + hash(i + 60) + (real)j * .3f), d = .05f;
-			Vi x, y;
+			int x[3], y[3], t16;
 			if (i & 1) { t = 1 - t; d = -d; }
-			x = arci(ai, bi, fixs(t, 16), hi); y = arci(ai, bi, fixs(cl(t + d), 16), hi);
-			f1 = visi(x);
-			if (f1 > 0) linepi(proji(x), proji(y), bad ? RED : TEXT, mul16(fixs(15 * f, 8), f1));
+			t16 = fixs(t, 16); lr = gRai + mul16(gRbi - gRai, t16);
+			arcv(t16, hi, x); arcv(fixs(cl(t + d), 16), hi, y);
+			f1 = visv(x);
+			if (f1 > 0) linepi(projvi(x), projvi(y), bad ? RED : TEXT, mul16(fixs(15 * f, 8), f1));
 		}
 		pen = 1;
 	}

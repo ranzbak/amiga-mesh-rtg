@@ -528,3 +528,30 @@ Whole demo (`STATS NOFPU AGA`, e4), against the run after proposal 4 (before pro
 
 Scene 350 -> 274 ms a frame (the parts no longer hold QBlit interrupts), to the screen 19 -> 58 (the
 feed is there now): 369 -> 332 ms of CPU a frame, -10 %; 501 -> 576 frames in the demo.
+
+### Proposal 5 of docs/maths-nofpu.md: what never changes (not kept)
+
+The figures' places (`surf()` of 44 figures, the Afsluitdijk's ends, Iceland, Florida) once each
+into a table keyed by the figure, and the frame of `wave()` once for its node. Bench parts 311.5 ->
+310.3 / 310.4 ms (figures 19.0 -> 18.2): -0.4 %, under the 2 % bar. Since `sind()` is a table
+(cbbd550) a `surf()` is about 20 xfloat operations, not the 90 of the report's estimate; the figures'
+time is their strokes (`sketch()`, `line2()`), which proposals 8 and (b) are about. The rest of the
+proposal (house hashes, `dune(0, 0)`, the link's `cut`, the mill's size) is in parts of under 0.6 %
+of the profile each. Reverted; the patch is kept in the scratchpad (t7/p5.patch).
+
+### Proposal 6: links in view space
+
+A link's end `a` and `b - a` go to view space once (`viewi`, `viewd30`); a point is `a + t (b - a)`
+there plus the hang along the view's up, or with the Earth's round the scale `(k / r - 1) gRound`
+(4.28) times `q = p - centre`, where `r = |q|` comes from Newton steps from the previous point's `r`
+(64-bit square by `muls.l`, `divu.l`; stops when a step moves under 2 units of 1/16 m, at most 6). The
+visibility test takes the eye's direction and the Earth's centre in view space (`visv`); the jitter
+of the confusion runs along the view's y. No `viewi`, no xfloat root and no `muldiv` a coordinate
+in a point. The packets use the same points (not interpolated on the polyline: they are 2 points of
+76 a link).
+
+| | before | after (2 runs) |
+|---|---|---|
+| bench parts | 311.5 ms | 297.7 / 297.8 ms (-4.4 %) |
+| links | 72.1 ms | 58.6 / 58.7 ms |
+| soft vs float (99 frames, no AA) | median 0.00 %, worst 1.38 % (frame 49) | the same |
