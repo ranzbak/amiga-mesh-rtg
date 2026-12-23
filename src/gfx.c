@@ -155,6 +155,19 @@ P2i lo(int dx, int dy, int dz)
 	int v[3] = { lov[0] + dotv(dx, dy, dz, cax[0]), lov[1] + dotv(dx, dy, dz, cax[1]), lov[2] + dotv(dx, dy, dz, cax[2]) };
 	return projvi(v);
 }
+/* a whole object by the view: a sphere against the four sides and the near plane, so none of its
+   lines is set up or projected when it is off screen. Conservative: r * 2 covers the sphere's
+   slant to a side up to 60 degrees off the axis, s pixels the pens and text, the shear its band */
+static int seenv(const int *v, int r, int s)
+{
+	int ax = v[0] < 0 ? -v[0] : v[0], ay = v[1] < 0 ? -v[1] : v[1];
+	if (v[2] + r <= NEARI) return 0;        /* behind */
+	if (v[2] - r <= NEARI || v[2] >= 1 << 29) return 1;      /* round the eye, or far: keep */
+	if (shearing) s += W / 8;
+	return ax - 2 * r <= muldiv(v[2], (W / 2 + s) << 16, focal16) && ay - 2 * r <= muldiv(v[2], (H / 2 + s) << 16, focal16);
+}
+int seeni(Vi p, int r, int s) { int v[3]; viewi(p, v); return seenv(v, r, s); }
+int lo_seen(int r, int s) { return seenv(lov, r, s); }
 P2i proji(Vi p)
 {
 	int v[3];

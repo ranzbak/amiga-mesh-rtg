@@ -145,6 +145,51 @@ static int music_start(void)
 	return timer >= 0;
 }
 
+#ifdef PROF
+/* -DPROF: the bench's PC, 4000 times a second from the free CIA-B timer, to SYS:prof.bin (a long: the
+   address of prof_irq; then the PCs; 0: not in user code). The PC is in the level 6 frame on the
+   supervisor stack: SR, PC, then the format word 0x0078 */
+#define PROF_N (1L << 18)
+static ULONG *prof_pc, prof_n;
+static struct Interrupt profint;
+static void prof_irq(void)
+{
+	volatile UWORD here = 0;
+	UWORD *s = (UWORD *)&here;
+	int i;
+	for (i = 0; i < 160; i++, s++)
+		if (s[3] == 0x0078 && !(s[0] & 0xc000) && (s[0] & 0x0700) < 0x0600 && !(s[2] & 1)) {
+			if (prof_n < PROF_N) prof_pc[prof_n++] = s[0] & 0x2000 ? 1 : *(ULONG *)(s + 1);   /* 1: supervisor */
+			return;
+		}
+	if (prof_n < PROF_N) prof_pc[prof_n++] = 0;
+}
+static void prof_start(void)
+{
+	if (!(prof_pc = AllocVec(PROF_N * 4, MEMF_ANY)) || !(ciares = OpenResource((STRPTR)"ciab.resource"))) return;
+	profint.is_Node.ln_Type = NT_INTERRUPT; profint.is_Node.ln_Name = "Mesh prof"; profint.is_Code = (void (*)())prof_irq;
+	Disable();
+	if (!AddICRVector(ciares, CIAICRB_TB, &profint)) {
+		ciab->ciacrb = ciab->ciacrb & 0x80;     /* continuous, E clock */
+		ciab->ciatblo = 177; ciab->ciatbhi = 0;
+		ciab->ciacrb |= CIACRBF_LOAD | CIACRBF_START;
+	} else { FreeVec(prof_pc); prof_pc = 0; }
+	Enable();
+}
+static void prof_stop(void)
+{
+	BPTR f;
+	ULONG a = (ULONG)prof_irq;
+	if (!prof_pc) return;
+	Disable();
+	ciab->ciacrb &= ~CIACRBF_START;
+	RemICRVector(ciares, CIAICRB_TB, &profint);
+	Enable();
+	if ((f = Open((STRPTR)"SYS:prof.bin", MODE_NEWFILE))) { Write(f, &a, 4); Write(f, prof_pc, prof_n * 4); Close(f); }
+	FreeVec(prof_pc); prof_pc = 0;
+}
+#endif
+
 static void music_stop(void)
 {
 	int i;
@@ -356,6 +401,9 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		struct DateStamp d0, d1;
 		LONG r[2], mt = 0;
 		DateStamp(&d0);
+#ifdef PROF
+		prof_start();
+#endif
 		t0 = eclock();
 		for (i = 0; i < 12; i++) {
 			long t = 300 + i * 790;
@@ -376,6 +424,9 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		}
 		if (bl) { bq_wait(); while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF(); palette_of(lpal[blist]); }
 		sc_t[15] = eclock() - t0;
+#ifdef PROF
+		prof_stop();
+#endif
 		DateStamp(&d1);
 		r[0] = ((d1.ds_Days - d0.ds_Days) * 1440 + d1.ds_Minute - d0.ds_Minute) * 3000 + d1.ds_Tick - d0.ds_Tick; r[1] = fpu;
 		VPrintf((STRPTR)"bench: 12 frames in %ld/50 s (fpu %ld)\n", r);

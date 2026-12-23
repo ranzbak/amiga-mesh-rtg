@@ -58,6 +58,8 @@ void viewi(Vi p, int *o);                       /* a point to view space */
 void viewdi(V d, int *o);                       /* a direction in km to view space, 1/16 m */
 void lo_set(V at);                              /* a local origin for lo() */
 P2i  lo(int dx, int dy, int dz);                /* the origin + an offset in 1/16 m, projected */
+int  seeni(Vi p, int r, int s);                 /* 0: nothing within r (1/16 m) of p, nor s pixels beside it, is on screen */
+int  lo_seen(int r, int s);                     /* the same for lo()'s origin */
 P2   top2(P2i p);                               /* to the xfloat P2 of proj() */
 void linepi(P2i a, P2i b, int hue, int lvl8);   /* lvl8: level x 256; near cut, fog and penw as linep() */
 void line2i(int x0, int y0, int x1, int y1, int hue, int l, int pen16);   /* 16.16 ends, level 1..15, pen 16.16 */

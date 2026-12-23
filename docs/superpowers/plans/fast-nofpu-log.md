@@ -380,3 +380,63 @@ beside it.
 -6.1 ms (1.8 % of the scene). Precision: soft against float frames median 0.00 %, worst 1.38 %
 (frame 49), as before. Kept (the coordinator: what was converted and measured a gain stays; the
 figures' `sind()` goes with proposal 5 of `docs/maths-nofpu.md`).
+
+### Paul's maths review: `docs/maths-nofpu.md` (Fable, 12-23)
+
+The coordinator: take its ten proposals (numbered as its ranked table) part by part, measured, before
+more one-to-one conversion; links, place, node, crowd/surf and the figures' `sind()` are replaced by
+proposals 5-7, not translated.
+
+A tool for this: `-DPROF` (amiga.c) samples the PC 4000 times a second during `BENCH` from CIA-B
+timer B (the level 6 frame on the supervisor stack) into `SYS:prof.bin`; a script maps the PCs to the
+elf's symbols. First profile (BENCHWAIT bench, 37,340 samples; "supervisor" is the idle wait for
+the blitter and the QBlit feed): `line2i` 10.6 %, `links` 5.5, `place` 5.4, `viewi` 4.2, `linepi`
+6.3 (two clones), `projvi` 3.0, `arci` 2.9, `seaside` 2.6, `blitter()` 2.4, `node` 2.3, `ss` 1.7,
+`bq_start` 1.4, `lo` 1.3, `palette` 1.3, `text` 1.3, `npt` 1.3; supervisor 22.9, ROM 1.8. The
+line pipeline (`viewi` .. `line2i`, the list, the feed set-up) is about 30 % of the samples.
+
+### Proposal 1: cull whole objects by the view (run-time form b)
+
+`seeni(p, r, s)`: the object's middle to view space, then a sphere of radius r (with 2r against the
+sides' slant) and s pixels of slack (pens, text; the shear's band when shearing) against the four
+sides and the near plane. Used for: mills (1.7 x size from the foot, after `lo_set`), cities
+(3.25 km), Rotterdam (6.5 km), the nodes' bodies (5 sizes, 64 + H/8 px for the "?" and the hearts;
+the label keeps its own test), whole link arcs (the chord from its middle covers the Earth's bend,
+the hang and the packets). Link points the Earth hides are not projected; figures whose drawing box
+is off screen are not sketched.
+
+Not done of proposal 1: the per-slot object bits from the PC (form a), the graticule window, and
+skipping the pose in `place()` for nodes nobody sees (their tips feed the links).
+
+Exactness: the PC renderer (host_xf) against the one before, every 7th tick at 320x256, every 13th
+at 640x480, every 29th at 1280x720: all frames the same but 14, 21 and 14 frames where only pixels
+were removed, 1-12 of them: a 2 px TEXT diamond. That is the antenna tip of a node behind the eye
+(view z -4.8 km, -3.6 km), which `node()` drew at its view coordinates as if they were the
+screen's (top left, once mid-screen at 1280x720): an old artefact the cull removes. Soft against
+float frames: median 0.00 %, worst 1.38 %, as before.
+
+| | parts sum (BENCHWAIT), run 1 / 2 | mills+cities | links | nodes |
+|---|---|---|---|---|
+| before (cbbd550) | 327.0 ms | 24.7 | 71.0 | 54.0 |
+| after | 324.4 / 324.4 ms | 21.7 | 70.8 | 54.1 |
+| + whole link arcs | 324.8 ms | | 71.2 | |
+
+The bench's 12 frames (patterns 0, 2, 4, 6, ...) have their objects on screen: -2.6 ms there
+(0.8 %). The whole demo (`STATS NOFPU AGA`, e4, 215 s) shows where it counts, cpu ms a frame
+against Task 7's run (which is also before the `sind`/`ss` change, about -2 %):
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Task 7 | 201 | 176 | 210 | 310 | 376 | 352 | 345 | 393 | 568 | 565 | 596 | 639 | 559 |
+| now | 200 | 175 | 208 | 291 | 343 | 329 | 266 | 340 | 550 | 586 | 605 | 626 | 556 |
+| | -0.5 % | -0.6 % | -1.0 % | -6.1 % | -8.8 % | -6.5 % | **-22.9 %** | -13.5 % | -3.2 % | +3.7 % | +1.5 % | -2.0 % | -0.5 % |
+
+| pattern | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Task 7 | 308 | 291 | 323 | 538 | 535 | 508 | 573 | 699 | 795 | 576 | 548 | 537 |
+| now | 304 | 285 | 317 | 502 | 517 | 485 | 553 | 672 | 799 | 570 | 530 | 536 |
+| | -1.3 % | -2.1 % | -1.9 % | -6.7 % | -3.4 % | -4.5 % | -3.5 % | -3.9 % | +0.5 % | -1.0 % | -3.3 % | -0.2 % |
+
+Whole demo: scene 370 -> 354 ms a frame (-4.3 %, with the `sind`/`ss` change); mills+cities 41.2 ->
+35.0, nodes 46.4 -> 42.3, figures 10.3 -> 8.2 ms. A per-pattern STATS run varies by a few percent
+(patterns 9 and 10 went up). Kept: -2 % or better on the demo and up to -23 % in patterns 3-7.

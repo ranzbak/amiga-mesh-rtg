@@ -923,6 +923,7 @@ static void mill(V at, real size, real phase, real lvl)
 	}
 	if (len(sub(at, camE)) > fogfar) return;
 	lo_set(at);
+	if (!lo_seen(km16(size * 1.7f), 4)) return;          /* the sails reach 1.65 x size from the foot */
 	for (i = 0; i < 4; i++) for (j = 0; j < 6; j++) {
 		q[i][j] = lo(mul16(tab[i][j][0], sz), mul16(tab[i][j][1], sz), mul16(tab[i][j][2], sz));
 		if (i) linepi(q[i - 1][j], q[i][j], LAND, l8);
@@ -1002,6 +1003,9 @@ static void city(int n, real grow, real lvl)
 	real dist = len(sub(c, camE));
 
 	if (grow <= 0 || dist > fogfar * .85f) return;
+#ifdef SOFT
+	if (!seeni(tovi(c), 3 * PRE_M + PRE_M / 4, 4)) return;    /* houses to 2.2 km out, 2.1 km high */
+#endif
 	for (i = 0; i < 6; i++) {
 		real a = hash(n * 16 + i) * 6.28f, r = .8f + 1.1f * hash(n * 16 + i + 7);
 		real h = (.35f + 1.1f * hash(n * 16 + i + 3)) * grow * (1 + .45f * eKick * hash(i));
@@ -1036,6 +1040,9 @@ static void rotterdam(real grow, real lvl)
 	int i, k;
 
 	if (grow <= 0 || len(sub(c, camE)) > fogfar) return;
+#ifdef SOFT
+	if (!seeni(tovi(c), 6 * PRE_M + PRE_M / 2, 4)) return;    /* the cranes reach 6 km west */
+#endif
 	/* the Erasmus Bridge: a bent pylon, its cables, the deck */
 	top = proj(add(b, v3(.35f, 1.55f * grow, 0)));
 	for (k = -1; k < 2; k += 2) {
@@ -1545,6 +1552,12 @@ static void crowd(const FIG *a, int n, real lvl, int map, real dx)
 		q = proj(map ? wobble(p) : p);
 		if (q.z < .1f) continue;
 		z = a->size * (map ? (real)H / 480.f : H / q.z); q.x += dx * H / 480.f;
+#ifdef SOFT
+		{                                       /* the drawing within 26 + up steps of q, turned a little, hopping */
+			real e = z * (36 + up) + 4;          /* 36: the samba's step and hop come after this */
+			if (q.x < -e || q.x > W + e || q.y < -e || q.y > H + e) continue;
+		}
+#endif
 		if (w == KANGAROO) { c = -c; k = -k; }  /* down under */
 		if (w == CHRIST) {                      /* samba: a hop on every beat, a step to each side */
 			real h = fr(T * (125 / 60.f));
@@ -1723,18 +1736,24 @@ static void links(void)
 		if (zz - h * .5f > fogfar) continue;
 		gRound16 = c ? fixs(1 - gHeart, 16) : 0;
 		if (gRound16 > 0) { gRai = km16(len(sub(a, GC))); gRbi = km16(len(sub(b, GC))); }
+		ai = tovi(a); bi = tovi(b);
+		{                                       /* the whole arc off screen: within h (the chord) of its middle, as the Earth bends a world link
+			                                   by up to .2 h and it hangs .16 h; the packets on it */
+			Vi m = { (ai.x >> 1) + (bi.x >> 1), (ai.y >> 1) + (bi.y >> 1), (ai.z >> 1) + (bi.z >> 1) };
+			if (!seeni(m, km16(h), 8)) continue;
+		}
 		h *= c == 3 ? .16f : .22f;
-		hi = km16(h); ai = tovi(a); bi = tovi(b); g16 = fixs(g, 16);
+		hi = km16(h); g16 = fixs(g, 16);
 		l = (l + 5 * eKick) * f; l8 = fixs(l, 8);
 		pen = 1.5f + 1.2f * eKick * f; penw = c ? 0 : .03f;     /* the beat runs through the wires */
-		p = proji(ai); f0 = visi(ai);
+		f0 = visi(ai); if (f0 > 0) p = proji(ai);
 		for (j = 1; j <= n; j++, p = q, f0 = f1) {
 			Vi w = arci(ai, bi, g16 * j / n, hi);
 			if (bad) {
 				int d = mul16(hi, fixs(.6f * eKick * (hash(i + j + (int)(mod_ticks / 3)) - .5f), 16));
 				w.x += mulhi(d, cu[0]) << 2; w.y += mulhi(d, cu[1]) << 2; w.z += mulhi(d, cu[2]) << 2;
 			}
-			f1 = visi(w); q = proji(w);
+			f1 = visi(w); if (f1 > 0) q = proji(w);      /* a hidden point: no line has it */
 			if (f0 <= 0 || f1 <= 0) continue;
 			linepi(p, q, bad && ((mod_ticks / 4 + i) & 3) ? RED : j * 2 <= n ? ha : hb, mul16(l8, f0 < f1 ? f0 : f1));
 		}
@@ -2188,6 +2207,9 @@ void scene_draw(long ticks)
 		if (nfade[i] <= 0 && !(lfade[i] > 0 && nage[i] > 0)) continue;     /* nothing to draw */
 		v = vis(npos[i]) * (i ? 1 - alone : 1);
 		if (gHeart > .3f && (!i || circle(i) == 3)) v = 1;
+#ifdef SOFT
+		if (!seeni(tovi(npos[i]), km16(nsz[i] * 5), 64 + H / 8)) { PART(11); label(i, nfade[i] * v); PART(16); continue; }  /* the tip within 4.2 sizes, the "?" and the hearts within 64 + H / 8 px; the label has its own place */
+#endif
 		if (lfade[i] > nfade[i] && nage[i] > 0) {       /* from afar: a light */
 			P2 q = proj(npos[i]);
 			real z = (real)H / 480.f * (1.2f + eKick);
