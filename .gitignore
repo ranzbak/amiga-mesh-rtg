@@ -3,6 +3,8 @@
 /Mesh
 /Mesh.info
 /Mesh.zip
+/Mesh.packed
+/Mesh.adf
 # Python and editors
 __pycache__/
 *.swp

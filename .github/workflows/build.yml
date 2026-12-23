@@ -1,5 +1,5 @@
-# Every push and pull request: build Mesh and Mesh.zip (the README badge shows the result on main).
-# A tag v* (git tag v1.1 && git push origin v1.1) also publishes Mesh.zip as a GitHub release.
+# Every push and pull request: build Mesh, Mesh.zip and Mesh.adf (the README badge shows the result on main).
+# A tag v* (git tag v1.1 && git push origin v1.1) also publishes Mesh.zip and Mesh.adf as a GitHub release.
 name: build
 on:
   push:
@@ -26,18 +26,34 @@ jobs:
             https://marketplace.visualstudio.com/_apis/public/gallery/publishers/bartmanabyss/vsextensions/amiga-debug/1.7.7/vspackage
           unzip -q "$RUNNER_TEMP/amiga-debug.vsix" 'extension/bin/linux/*' -d ~/amiga-debug
           chmod -R +x ~/amiga-debug/extension/bin/linux   # a zip may not keep the x bits
+      - name: Packer cache
+        id: packer
+        uses: actions/cache@v4
+        with:
+          path: ~/Shrinkler/build/native/Shrinkler
+          key: shrinkler-17cff11
+      - name: Shrinkler (askeksa, 17cff11), the packer
+        if: steps.packer.outputs.cache-hit != 'true'
+        run: |
+          git clone -q https://github.com/askeksa/Shrinkler.git ~/Shrinkler
+          git -C ~/Shrinkler checkout -q 17cff11
+          make -C ~/Shrinkler
+      - name: amitools 0.10.2 (xdftool, for the floppy)
+        run: pipx install amitools==0.10.2
       - name: Python for the icons
         run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
       - name: Build
         run: |
           touch src/logos.h src/map.h music/mesh.mod   # committed, generated: never rebuilt here
-          make TOOLS="$HOME/amiga-debug/extension/bin/linux" dist
+          make TOOLS="$HOME/amiga-debug/extension/bin/linux" SHRINKLER="$HOME/Shrinkler/build/native/Shrinkler" dist Mesh.adf
       - uses: actions/upload-artifact@v4
         with:
           name: Mesh
-          path: Mesh.zip
+          path: |
+            Mesh.zip
+            Mesh.adf
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Mesh.zip --title "Mesh $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" Mesh.zip Mesh.adf --title "Mesh $GITHUB_REF_NAME" --generate-notes

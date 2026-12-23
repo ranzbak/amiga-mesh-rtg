@@ -722,3 +722,25 @@ the blitter. What is left of the maths is spread thin: no part outside the line 
 On the e4 an instruction takes about 0.7 us with both caches on (fast RAM as Zorro III in the
 cycle-exact emulation); a real 50 MHz 68030 card with its own 32-bit RAM may run the same code
 noticeably faster than the 28/50 scaling of e4 says, which only a run on that card can show.
+
+## Task 8: packed Mesh and the floppy
+
+- `make Mesh.packed`: Shrinkler 17cff11 `-c -h -3 -p -f DFF180` (`-p` only keeps ANSI progress out of
+  the log), stops over 800 KB. Mesh 1,402,644 bytes -> Mesh.packed 560,816 bytes (40 %), 16 s on the PC.
+- `make Mesh.adf`: xdftool 0.10.2, FFS, boot block installed, `S/Startup-Sequence` = `Mesh`, the packed
+  Mesh as `Mesh`: 901,120 bytes. `make dist`: Mesh.zip now holds the packed Mesh.
+- The packed Mesh takes its arguments: on e4 `Mesh.packed BENCH NOFPU AGA` printed
+  `bench: 12 frames in 202/50 s (fpu 0)`, rc 0.
+- The floppy boots (e4 without hard disk, `floppy.fs-uae`, `runfloppy.sh`): black until 30 s (the
+  floppy loading), the DFF180 flicker of the decruncher from about 40 s to between 75 and 85 s, the
+  demo (AGA, NOFPU chosen by itself: no FPU in that config) at 85 s; screenshots at 85, 100, 115 s show
+  the title, the first node and The Hague. First boot said "Mesh needs Picasso96 or AGA.": without
+  SetPatch the chips start as ECS, so `amiga.c` now calls `SetChipRev(SETCHIPREV_BEST)` (graphics
+  V39+) when the AA bit is not set, before it gives up. Only that path changes; with SetPatch nothing
+  does.
+- CI: Shrinkler cloned at 17cff11 and built, cached; amitools by `pipx install amitools==0.10.2` each
+  run (a cached pipx venv breaks when the runner's Python moves); `make ... dist Mesh.adf`; the
+  artifact and a v* release carry Mesh.zip and Mesh.adf. Not run: CI runs when Paul pushes.
+- README: the floppy in the quick start, the build steps for both tools (copy-pasteable, pipx since
+  Ubuntu 24.04 refuses `pip --user`), the no-FPU AGA figures. Mesh.readme: the floppy and the no-FPU
+  AGA look.

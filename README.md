@@ -16,7 +16,8 @@ the globe. On the way it loses everyone, and finds them again.
 
 The picture is white wireframe on black. Colour is kept for emotion and focus.
 Everything moves on the beat of a four channel ProTracker module, which starts
-light and turns industrial. The lines are anti-aliased and drawn by the CPU.
+light and turns industrial. The lines are anti-aliased and drawn by the CPU;
+without FPU on AGA they are plain lines drawn by the blitter.
 The code is C, and the picture follows the music: a slow machine drops frames
 and stays in sync.
 
@@ -26,7 +27,7 @@ Idea: Ranzbak. Code and music: Kloot.
 
 | part | needed |
 |---|---|
-| CPU | 68040 or 68060 with FPU. A 68020 or 68030 with a 68881/68882 has its own copy of the engine: in FS-UAE a 68030 at 28 MHz with a 68882 shows 1.4 to 4.6 frames a second on AGA. Without FPU Mesh does its sums in integers and runs as a slide show: 0.3 to 1.8 frames a second on a 68030 at 28 MHz |
+| CPU | 68040 or 68060 with FPU. A 68020 or 68030 with a 68881/68882 has its own copy of the engine: in FS-UAE a 68030 at 28 MHz with a 68882 shows 1.4 to 4.6 frames a second on AGA. Without FPU Mesh does its sums in integers and the blitter draws the lines on AGA: 1.7 to 6.7 frames a second on a 68030 at 28 MHz in FS-UAE (an estimated 3 to 12 at 50 MHz) |
 | Graphics | a card or core with Picasso96, and a 640x480 mode in 8 bit (1280x720 for `HIRES`); without one, the AGA chipset at 320x256 (320x200 on NTSC) |
 | Chip RAM | 280 KB free, for the music |
 | Kickstart | 3.0 or newer |
@@ -41,6 +42,10 @@ FS-UAE, with an emulated 68040 and its Picasso96 card (`uaegfx`).
    or make it with `make dist` (see [Build](#build)).
 2. Unpack it on the Amiga, for instance with UnZip from Aminet.
 3. Open the `Mesh` drawer and double-click the icon.
+
+Or boot `Mesh.adf` (also on the releases page, or `make Mesh.adf`): write it to
+a floppy, or put it in an emulator's drive. Mesh starts by itself; loading and
+unpacking take about 80 s on a 68030 at 28 MHz, while the screen flickers.
 
 ESC, F10, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 
@@ -66,7 +71,8 @@ extension for VSCode:
     git clone https://github.com/ranzbak/amiga-mesh-rtg.git
     cd amiga-mesh-rtg
     make                    # Mesh, the Amiga program
-    make dist               # Mesh.zip, the release: Mesh, its icons and Mesh.readme
+    make dist               # Mesh.zip, the release: Mesh (packed), its icons and Mesh.readme
+    make Mesh.adf           # the bootable floppy with the packed Mesh
     make test               # checks on the PC
     make preview            # build/mesh.mp4, the whole demo with its music
     make -B preview SIZE="1280 720"
@@ -74,9 +80,23 @@ extension for VSCode:
 Another place for the compiler: `make TOOLS=/path/to/bin/linux` (the folder
 with `elf2hunk` and `opt/`). ffmpeg must have libopenmpt, as Ubuntu's has.
 
-GitHub Actions (`.github/workflows/build.yml`) builds `Mesh.zip` with the same
-compiler on every push; the badge at the top shows whether main builds. A tag
-that starts with `v` also publishes `Mesh.zip` on the releases page:
+`make dist` and `make Mesh.adf` pack Mesh with Shrinkler, and the floppy is made
+with `xdftool` from amitools. Both once, from the `amiga-mesh-rtg` folder:
+
+    sudo apt install g++ pipx
+    git clone https://github.com/askeksa/Shrinkler.git ../Shrinkler
+    git -C ../Shrinkler checkout 17cff11
+    make -C ../Shrinkler
+    pipx install amitools==0.10.2          # xdftool in ~/.local/bin
+    make SHRINKLER=../Shrinkler/build/native/Shrinkler dist Mesh.adf
+
+The packed Mesh must stay under 800 KB (it is about 550 KB); the build stops
+if it is not.
+
+GitHub Actions (`.github/workflows/build.yml`) builds `Mesh.zip` and `Mesh.adf`
+with the same compiler and tools on every push; the badge at the top shows
+whether main builds. A tag that starts with `v` also publishes both on the
+releases page:
 
     git tag v1.1
     git push origin v1.1

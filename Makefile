@@ -88,11 +88,26 @@ build/layers.mp4: build/host_xf music/mesh.mod
 	  -f image2pipe -framerate 50 -c:v ppm -i - -f libopenmpt -i music/mesh.mod -vf scale=640:512:flags=neighbor \
 	  -c:v libx264 -threads 2 -preset veryfast -crf 17 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest $@
 
-# the release: a drawer with its icon, for Workbench
+# packed with Shrinkler (askeksa/Shrinkler 17cff11): it takes the command line (-c), merges the hunks (-h)
+# and flashes the background (-f DFF180) while it unpacks; it must fit a floppy with room to spare
+SHRINKLER ?= Shrinkler
+XDFTOOL   ?= xdftool
+Mesh.packed: Mesh | build
+	$(SHRINKLER) -c -h -3 -p -f DFF180 Mesh $@ > build/shrinkler.log
+	@s=$$(stat -c %s $@); echo "Mesh $$(stat -c %s Mesh) bytes, Mesh.packed $$s bytes"; \
+	  [ $$s -le 819200 ] || { echo "Mesh.packed is over 800 KB"; rm -f $@; false; }
+
+# the floppy: FFS, bootable, its Startup-Sequence starts Mesh
+Mesh.adf: Mesh.packed | build
+	echo Mesh > build/Startup-Sequence
+	rm -f $@; $(XDFTOOL) $@ format Mesh ffs + boot install + makedir S + write build/Startup-Sequence S/Startup-Sequence + write Mesh.packed Mesh
+	@echo "Mesh.adf $$(stat -c %s $@) bytes"
+
+# the release: a drawer with its icon and the packed Mesh, for Workbench; the release also has Mesh.adf
 dist: Mesh.zip
-Mesh.zip: Mesh Mesh.info Mesh.readme
+Mesh.zip: Mesh.packed Mesh.info Mesh.readme
 	rm -rf build/dist $@; mkdir -p build/dist/Mesh
-	cp Mesh Mesh.info Mesh.readme build/dist/Mesh; cp build/Drawer.info build/dist/Mesh.info
+	cp Mesh.packed build/dist/Mesh/Mesh; cp Mesh.info Mesh.readme build/dist/Mesh; cp build/Drawer.info build/dist/Mesh.info
 	cd build/dist && zip -qrX9 ../../$@ Mesh.info Mesh
 
 test: build/host music/mesh.mod
@@ -101,5 +116,5 @@ test: build/host music/mesh.mod
 build:
 	mkdir -p $@
 clean:
-	rm -rf build Mesh Mesh.info Mesh.zip
+	rm -rf build Mesh Mesh.info Mesh.zip Mesh.packed Mesh.adf
 .PHONY: all preview layers dist test clean

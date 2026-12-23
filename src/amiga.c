@@ -338,6 +338,8 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	mt[0].ti_Data = W; mt[1].ti_Data = H;
 	if (!useaga && (P96Base = OpenLibrary((STRPTR)"Picasso96API.library", 2))) id = p96BestModeIDTagList(mt);
 	if (id == (ULONG)INVALID_ID) {          /* the chipset: lores, flicker free on any monitor */
+		if (!(GfxBase->ChipRevBits0 & GFXF_AA_ALICE) && GfxBase->LibNode.lib_Version >= 39)
+			SetChipRev(SETCHIPREV_BEST);    /* booted from the floppy, without SetPatch: the chips as ECS */
 		if (!(GfxBase->ChipRevBits0 & GFXF_AA_ALICE)) return "Mesh needs Picasso96 or AGA.";
 		aga = 1; id = LORES_KEY;
 		W = 320; H = GfxBase->DisplayFlags & PAL ? 256 : 200;
