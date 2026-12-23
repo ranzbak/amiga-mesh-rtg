@@ -577,3 +577,55 @@ node were not built: measured next with the rest of the node's lines (proposal 3
 
 A first build had `node()`'s antenna still from the world pose (`tip()`): median 3.25 %, worst
 24.28 % (frame 51); the antenna now comes from the view-space tip.
+
+### Proposal 3: level of detail by size on screen
+
+- **3b, link arcs:** `n` from the sagitta `s` on screen (the hang `.16`/`.22 h` plus the Earth's bend
+  `gRound h^2 / 8 RE`, at the nearest of the ends and the middle less `s`): 2 segments under 2 px,
+  4 under 8 px, else 8; a world link 7 under 24.5 px, else 14. The chord misses the arc by `s / n^2`,
+  at most 0.5 px. The values nest (2, 4, 8; 7, 14), so a change of `n` moves no remaining vertex. The
+  confusion's jitter (`bad`) keeps the full `n`.
+- **3c, far nodes:** the back face and the four depth edges only when a back corner is 0.75 px or
+  more (|dx| + |dy|) from its front corner; the antenna's tip diamond as one line when its radius is
+  under a pixel.
+- **3a, houses (not kept):** one vertical line when the box's half width on screen (`w + d`, as it
+  may stand turned) is under 0.5 px. On the bench mills+cities 21.0 -> 21.3 ms, and in the films below
+  pattern 16 lost 3 of 1,257 lines: at 640 x 480 a house is a pixel or more wide from 60-100 km.
+- **3d, circles:** not built (`space()` is 0.7 % of the profile, `ring()`/`wave()` 0.6 %).
+
+| | before (proposal 7) | 3a + 3b + 3c (2 runs) | 3b + 3c (2 runs) |
+|---|---|---|---|
+| bench parts | 276.7 ms | 260.4 / 260.9 ms | 260.9 / 261.1 ms (-5.7 %) |
+| links | 49.7 ms | 37.4 ms | 37.5 ms |
+| nodes | 49.0 ms | 45.3 ms | 45.4 ms |
+| mills+cities | 21.0 ms | 21.3 ms | 20.9 ms |
+| lists (blitter feed) | 62.1 ms | 58.1 ms | |
+| soft vs float (99 frames, no AA) | 0.00 % / 1.38 % | 0.02 % / 1.38 % (frame 49) | |
+
+Film check (host copy without FPU, 640 x 480, every 3rd tick, 128 frames a pattern, with against
+without 3a-3c): lit pixels with no counterpart within 1 px, median and worst: pattern 7 0.00 / 0.00 %,
+11 0.00 / 0.00 %, 16 0.00 / 0.00 %, 21 0.00 / 0.06 % (frame 24); no frame over 1 %. Popping (pixels
+lit in a frame with nothing within 1 px in the frames before and after): the same with and without, to
+0.05 % (pattern 21: median 7.53 % against 7.58 %, the camera's motion). Lines and blits a frame (every
+12th tick): pattern 11 2,050 / 3,497 -> 2,006 / 3,412, pattern 21 1,696 / 3,434 -> 1,584 / 3,210;
+patterns 7 and 16 unchanged with 3a (242 / 450 and 1,257 / 1,619 -> 1,254 / 1,612).
+
+Found on the way, not from these changes: the PC copy without FPU (`build/host_xf`, -O2) stops with
+SIGFPE at tick 2784 in `MESH_LAYERS` mode at 640 x 480 (`sqrtr()` in `len()` in `mill()`, a `divu`
+by a zero guess). It does so from 4a56250 on; at -O0 it runs through, and the `MESH_RAW` films over
+the same ticks run through, so it looks like undefined behaviour the PC's optimiser uses, not a
+value the Amiga sees. Not followed further.
+
+Whole demo (`STATS NOFPU AGA`, e4) with proposals 6, 7 and 3a-3c, against the owned feed (a):
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cpu before | 169 | 145 | 176 | 251 | 293 | 292 | 244 | 335 | 516 | 534 | 565 | 655 | 511 |
+| cpu now | 170 | 146 | 173 | 240 | 276 | 276 | 224 | 310 | 430 | 441 | 477 | 561 | 453 |
+
+| pattern | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cpu before | 252 | 238 | 263 | 457 | 487 | 467 | 497 | 645 | 695 | 519 | 474 | 489 |
+| cpu now | 246 | 229 | 251 | 404 | 395 | 384 | 392 | 507 | 589 | 474 | 440 | 447 |
+
+Scene 274 -> 250 ms a frame (-8.8 %); patterns 8-12 and 16-21 -11 to -21 %. rc 0.

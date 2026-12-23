@@ -1302,6 +1302,7 @@ static void node(int i, real lvl)
 	real joy = njoy[i], mood, lid, conf = nconf * (i ? 1 : 1 - calm), lost = win(9.9f, 10.9f, .2f, P);
 	int hue = awake > .5f ? N[i].hue : GREY, j;
 	NP2 q[8], a, b;
+	int back;
 
 	if (dist > fogfar * .95f || lvl <= .02f) return;
 	nn = i;
@@ -1322,14 +1323,23 @@ static void node(int i, real lvl)
 	else lvl *= 1 - .45f * lost * (i > 0);
 
 	for (j = 0; j < 8; j++) q[j] = npt(j & 1 ? .55f : -.55f, j & 2 ? .7f : -.7f, j & 4 ? .3f : -.3f);
-	for (j = 0; j < 8; j += 4) {            /* a bold front, a thin back */
+	{                                       /* level of detail (proposal 3c): a back face within 0.75 px of the front is not drawn, nor the depth edges */
+		int d = 0, k;
+		for (k = 0; k < 8; k++) if (q[k].z <= NEARI || q[k].far) d = 1 << 30;
+		for (k = 0; k < 4 && d < 49152; k++) {
+			int dx = q[k + 4].x - q[k].x, dy = q[k + 4].y - q[k].y, e = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+			if (e > d) d = e;
+		}
+		back = d >= 49152;
+	}
+	for (j = 0; j < (back ? 8 : 4); j += 4) {            /* a bold front, a thin back */
 		real l = lvl * (j ? 8 : 15);
 		penw = j ? 0 : s * .065f;
 		LINEP(q[j], q[j + 1], hue, l); LINEP(q[j + 1], q[j + 3], hue, l);
 		LINEP(q[j + 3], q[j + 2], hue, l); LINEP(q[j + 2], q[j], hue, l);
 	}
 	penw = 0;
-	for (j = 0; j < 4; j++) LINEP(q[j], q[j + 4], hue, lvl * 8);
+	if (back) for (j = 0; j < 4; j++) LINEP(q[j], q[j + 4], hue, lvl * 8);
 	a = npt(.36f, .7f, 0); b = projvi(ntv[i]);
 	penw = s * .05f;
 	if (!i && sad > 0) { NP2 m = npt(.36f + .14f * sad, .7f + .33f, 0); LINEP(a, m, hue, lvl * 14); a = m; }
@@ -1337,8 +1347,11 @@ static void node(int i, real lvl)
 	{                                       /* the antenna's tip pulses with the beat */
 		P2 B = TOP2(b);
 		real r = px * (.09f + .10f * eKick + .06f * eSnare);
+		if (r < 1) line2(B.x - r, B.y, B.x + r, B.y, TEXT, lvl * 14);     /* under a pixel: one line (3c) */
+		else {
 		line2(B.x - r, B.y, B.x, B.y - r, TEXT, lvl * 14); line2(B.x, B.y - r, B.x + r, B.y, TEXT, lvl * 14);
 		line2(B.x + r, B.y, B.x, B.y + r, TEXT, lvl * 14); line2(B.x, B.y + r, B.x - r, B.y, TEXT, lvl * 14);
+		}
 	}
 	if (px < 7) return;
 	penw = s * .04f;
@@ -1857,6 +1870,17 @@ static void links(void)
 		if (!seenv(m, h, 8)) continue;
 		hi = mul16(h, c == 3 ? 10486 : 14418);          /* .16, .22 */
 		g16 = fixs(g, 16);
+		if (!bad && (n == 8 || n == 14)) {      /* level of detail (proposal 3b): n segments miss the arc by s / n^2, s its sagitta on screen */
+			int z = lva[2] < b[2] ? lva[2] : b[2], sag = hi, s16;
+			if (m[2] < z) z = m[2];
+			if (gRound16 > 0) sag += mul16(muldiv(h, h, 8 * RE16), gRound16);      /* the Earth's bend */
+			z -= sag;                           /* it may bend towards the eye */
+			if (z > NEARI) {
+				s16 = muldiv(sag, focal16 >> 12, z);   /* pixels x 16 */
+				if (n == 14) { if (s16 <= 392) n = 7; }                 /* 24.5 px: 0.5 px off */
+				else n = s16 <= 32 ? 2 : s16 <= 128 ? 4 : 8;           /* 2 px, 8 px */
+			}
+		}
 		l = (l + 5 * eKick) * f; l8 = fixs(l, 8);
 		pen = 1.5f + 1.2f * eKick * f; penw = c ? 0 : .03f;     /* the beat runs through the wires */
 		lr = gRai;
