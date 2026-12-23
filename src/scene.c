@@ -726,12 +726,53 @@ static inline Vi shorei(int s, int d, int y)
 }
 static inline int phase16(real a) { return fixs(fr(a * (1 / 6.2831853f)), 26); }   /* radians to sini[] steps in 16.16, mod 1024 */
 static inline int sinph(int ph) { return sini[(ph + 32768) >> 16 & 1023]; }     /* sn() of a 16.16 phase */
+/* a row of the shore in view space, 1/4096 m: the base at s = 0, d = 0, y = 0, plus s, d and y along the
+   shore frame's axes in view space (2.30); the s part steps by addition */
+static int sv[3], dv[3], yv[3], b12[3];     /* b12 fits while the eye is within 524 km: seaside() draws within 20 */
+static void shore_view(void)
+{
+	static const int s30[3] = { UX30, 0, UZ30 }, d30[3] = { -UZ30, 0, UX30 }, y30[3] = { 0, 1 << 30, 0 };
+	int b[3];
+	Vi h = { H0i[0], 0, H0i[2] };
+	viewd30(s30, sv); viewd30(d30, dv); viewd30(y30, yv);
+	viewi(h, b);
+	b12[0] = b[0] << 8; b12[1] = b[1] << 8; b12[2] = b[2] << 8;
+}
+static inline int m22(int a, int c) { return mulhi(a, c) << 10; }        /* 1/16 m x 2.30 to 1/4096 m */
+/* a row of n points: s from s0 by ds, d[i] and y[i] in 1/16 m; the lines between neighbours, and
+   to the row before (r[-1]) when lp8 is not 0. Only the points a line with an end on screen needs
+   are divided (pr: done) */
+typedef struct { int v[27][3], out[27], pr[27]; P2i q[27]; } ShoreRow;
+static void shore_row(int n, int s0, int ds, const int *d, const int *y, int hue, int l8, ShoreRow *r, ShoreRow *p, int lp8)
+{
+	int k, i, sk[3], st[3];
+	for (k = 0; k < 3; k++) { sk[k] = b12[k] + m22(s0, sv[k]); st[k] = m22(ds, sv[k]); }
+	for (i = 0; i < n; i++) {
+		for (k = 0; k < 3; k++) {
+			r->v[i][k] = (sk[k] + m22(d[i], dv[k]) + m22(y[i], yv[k]) + 128) >> 8;
+			sk[k] += st[k];
+		}
+		r->out[i] = outi(r->v[i]); r->pr[i] = 0;
+	}
+	for (i = 0; i < n; i++) {
+		if (i && !(r->out[i] & r->out[i - 1])) {
+			if (!r->pr[i - 1]) { r->q[i - 1] = projvi(r->v[i - 1]); r->pr[i - 1] = 1; }
+			r->q[i] = projvi(r->v[i]); r->pr[i] = 1;
+			linepi(r->q[i - 1], r->q[i], hue, l8);
+		}
+		if (p && !(r->out[i] & p->out[i])) {
+			if (!r->pr[i]) { r->q[i] = projvi(r->v[i]); r->pr[i] = 1; }
+			if (!p->pr[i]) { p->q[i] = projvi(p->v[i]); p->pr[i] = 1; }
+			linepi(p->q[i], r->q[i], hue, lp8);
+		}
+	}
+}
 static void seaside(real lvl)
 {
-	static Vi dun[6][27], grass[22];        /* the dunes and the foot of the grass stand still */
-	static P2i prev[27];
+	static int duny[6][27];                 /* the dunes' heights, 1/16 m */
+	static Vi grass[22];                    /* the foot of the grass */
+	static ShoreRow row[2];
 	static int ready;
-	P2i q, last = { 0, 0, 0, 0 };
 	int i, j;
 
 	if (lvl <= 0) return;
@@ -739,33 +780,30 @@ static void seaside(real lvl)
 		ready = 1;
 		for (j = 0; j < 6; j++) for (i = 0; i <= 26; i++) {
 			real d = .7f - (real)j * .42f, s = (real)(i - 13) * .46f;
-			dun[j][i] = tovi(shore(s, d, dune(s, d)));
+			duny[j][i] = km16(dune(s, d));
 		}
 		for (i = 0; i < 22; i++) {
 			real s = (hash(i) - .5f) * 7, d = -hash(i + 50) * .8f;
 			grass[i] = tovi(shore(s, d, dune(s, d)));
 		}
 	}
+	shore_view();
 	for (j = 0; j < 11; j++) {              /* the waves roll in, closer rows are denser */
 		real d = 1.3f + (j + fr(T * .22f)) * (.35f + (real)j * .06f);
 		real near = cl((d - 1.1f) * 2.5f);
 		int l8 = fixs(lvl * 11 * near * (1 - (real)j / 12.f), 8), n16 = fixs(near, 16), d16 = km16(d);
-		int p1 = phase16(T * 1.1f + j), p2 = phase16((real)j * 2.4f - T * 1.7f), p3 = phase16(j);
+		int p1 = phase16(T * 1.1f + j), p2 = phase16((real)j * 2.4f - T * 1.7f), p3 = phase16(j), dw[25], yw[25];
 		const int k1 = (int)(.62f * 1.7f * KS), k2 = (int)(.62f * 3.9f * KS), k3 = (int)(.62f * 1.3f * KS);
-		for (i = 0; i <= 24; i++, last = q) {
+		for (i = 0; i <= 24; i++) {
 			int y = mul14(1600, sinph(p1 + (i - 12) * k1)) + mul14(960, sinph(p2 + (i - 12) * k2));
-			q = proji(shorei((i - 12) * 9920, d16 + mul14(1920, sinph(p3 + (i - 12) * k3)), mul16(y, n16) - 800));
-			if (i) linepi(last, q, SEA, l8);
+			dw[i] = d16 + mul14(1920, sinph(p3 + (i - 12) * k3)); yw[i] = mul16(y, n16) - 800;
 		}
+		shore_row(25, -12 * 9920, 9920, dw, yw, SEA, l8, &row[0], 0, 0);
 	}
 	for (j = 0; j < 6; j++) {
-		int l9 = fixs(lvl * 9, 8), l5 = fixs(lvl * 5, 8);
-		for (i = 0; i <= 26; i++, last = q) {
-			q = proji(dun[j][i]);
-			if (i) linepi(last, q, LAND, l9);
-			if (j) linepi(prev[i], q, LAND, l5);
-			prev[i] = q;
-		}
+		int l9 = fixs(lvl * 9, 8), l5 = fixs(lvl * 5, 8), dd[27], d = km16(.7f - (real)j * .42f);
+		for (i = 0; i <= 26; i++) dd[i] = d;
+		shore_row(27, -13 * 7360, 7360, dd, duny[j], LAND, l9, &row[j & 1], j ? &row[~j & 1] : 0, l5);
 	}
 	for (i = 0; i < 22; i++) {              /* marram grass in the wind */
 		real s = (hash(i) - .5f) * 7;
@@ -878,7 +916,25 @@ static void polder(real lvl)                   /* ditches: straight, wet and Dut
 	if (lvl <= 0) return;
 	if (d0 < 6) d0 = 6;
 #ifdef SOFT
-	{
+	if (!wobon) {                           /* the grid in view space by additions; points off one side with all their lines are not divided */
+		static int v[21][11][3], out[21][11], pr[21][11];
+		static P2i q[21][11];
+		int l8 = fixs(lvl * 5, 8), k, a[3], si[3], dj[3];
+		shore_view();
+		for (k = 0; k < 3; k++) {
+			a[k] = b12[k] + m22((s0 - 10) * 24000, sv[k]) + m22((d0 - 5) * -48000, dv[k]);
+			si[k] = m22(24000, sv[k]); dj[k] = m22(-48000, dv[k]);
+		}
+		for (i = 0; i < 21; i++) for (j = 0; j < 11; j++) {
+			for (k = 0; k < 3; k++) v[i][j][k] = (a[k] + i * si[k] + j * dj[k] + 128) >> 8;
+			out[i][j] = outi(v[i][j]); pr[i][j] = 0;
+		}
+#define PQ(i, j) (pr[i][j] ? q[i][j] : (pr[i][j] = 1, q[i][j] = projvi(v[i][j])))
+		for (i = 0; i < 21; i++) for (j = 0; j < 10; j += 2) if (!(out[i][j] & out[i][j + 2])) { P2i e = PQ(i, j); linepi(e, PQ(i, j + 2), LAND, l8); }
+		for (j = 0; j < 11; j++) for (i = 0; i < 20; i += 5) if (!(out[i][j] & out[i + 5][j])) { P2i e = PQ(i, j); linepi(e, PQ(i + 5, j), LAND, l8); }
+#undef PQ
+		return;
+	} else {
 		P2i p = { 0, 0, 0, 0 }, q;
 		int l8 = fixs(lvl * 5, 8);
 		for (i = -10; i <= 10; i++)

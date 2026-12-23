@@ -25,7 +25,7 @@ real pre_focal(void) { return focal; }
 #ifdef SOFT
 static int cax[3][3];                   /* camR, camU, camF in 2.30 */
 static real halfW, halfH, fullH;
-static int eyei[3], sfar, shear16[32];
+static int eyei[3], sfar, shear16[32], fogrec, h480, okx16, oky16;    /* 2^48 / fogf16; H / 480, the outcode's slopes in 16.16 */
 int focal16;   /* the integer camera: eye in 1/16 m, focal 16.16 */
 int fogf16;
 short sini[1024];
@@ -136,6 +136,10 @@ void frame_pre(void)
 {
 	int i;
 	fogf16 = km16(fogfar);
+	fogrec = fogf16 >= 1 << 18 ? (int)xf_divu(1 << 16, 0, fogf16) : 0;   /* under 2^30; the scene's fogfar is 20 km or more */
+	h480 = (H << 16) / 480;
+	okx16 = muldiv(W / 2 + 8 + (shearing ? W / 8 : 0), 1 << 16, focal16 >> 16);  /* 8 px out, and the shear's band */
+	oky16 = muldiv(H / 2 + 8, 1 << 16, focal16 >> 16);
 	for (i = 0; i < 32; i++) shear16[i] = fixs(shear[i], 16);
 }
 void viewi(Vi p, int *o)
@@ -166,6 +170,17 @@ static int seenv(const int *v, int r, int s)
 	if (shearing) s += W / 8;
 	return ax - 2 * r <= muldiv(v[2], (W / 2 + s) << 16, focal16) && ay - 2 * r <= muldiv(v[2], (H / 2 + s) << 16, focal16);
 }
+/* outside one side by 8 px or more: a line with both ends out on the same side is one line2i() drops */
+int outi(const int *v)
+{
+	int z = v[2], o = 0, xl, yl;
+	if (z <= NEARI || z >= 1 << 28) return 0;
+	xl = mul16(z, okx16); yl = mul16(z, oky16);
+	if (v[0] < -xl) o = 1; else if (v[0] > xl) o = 2;
+	if (v[1] < -yl) o |= 4; else if (v[1] > yl) o |= 8;
+	return o;
+}
+void viewd30(const int *d, int *o) { o[0] = dotv(d[0], d[1], d[2], cax[0]); o[1] = dotv(d[0], d[1], d[2], cax[1]); o[2] = dotv(d[0], d[1], d[2], cax[2]); }
 int seeni(Vi p, int r, int s) { int v[3]; viewi(p, v); return seenv(v, r, s); }
 int lo_seen(int r, int s) { return seenv(lov, r, s); }
 P2i proji(Vi p)
@@ -203,18 +218,24 @@ P2 proj(V p)
 }
 void linepi(P2i a, P2i b, int hue, int lvl8)
 {
-	int z, t, pen16;
+	static real kp, kw;                     /* pen and penw as last seen, in 16.16 and 1/16 m */
+	static int kp16, kw16;
+	int z, t, pen16, xm = (W - 1) << 16, ym = (H - 1) << 16;
 	if (a.z <= NEARI && b.z <= NEARI) return;
 	if (a.far || b.far || a.z <= NEARI || b.z <= NEARI) { linep(top2(a), top2(b), hue, xfloat::mk(lvl8, -8)); return; }
+	if ((a.x < 0 && b.x < 0) || (a.y < 0 && b.y < 0) || (a.x > xm && b.x > xm) || (a.y > ym && b.y > ym)) return;   /* off one side: line2i() drops it */
 	z = (a.z >> 1) + (b.z >> 1);
 	if (z >= fogf16) return;
-	t = muldiv(z, 1 << 16, fogf16);
+	t = fogrec ? mulhi(z, fogrec) : muldiv(z, 1 << 16, fogf16);        /* z / fogfar in 16.16 */
 	lvl8 = mul16(lvl8, 65536 - mul16(t, t));
 	STAT(st_lvl8 = lvl8);
-	if (lvl8 <= 128) return;
-	pen16 = fixs(pen, 16);
+	if (lvl8 < (!dl_keep ? 129 : layer == LY_NODE ? 896 : 384)) return;     /* the layers show no level under 4 (nodes) or 2 */
+	if (pen.m != kp.m || pen.e != kp.e) { kp = pen; kp16 = fixs(pen, 16); }
+	pen16 = kp16;
 	if (penw.m > 0) {                       /* near lines are thick */
-		int w = muldiv(km16(penw), 480 << 16, z);
+		int w;
+		if (penw.m != kw.m || penw.e != kw.e) { kw = penw; kw16 = km16(penw); }
+		w = muldiv(kw16, 480 << 16, z);
 		if (w > pen16) pen16 = w > 4 << 16 ? 4 << 16 : w;
 	}
 	line2i(a.x, a.y, b.x, b.y, hue, (lvl8 + 128) >> 8, pen16);
@@ -434,9 +455,9 @@ void line2i(int x0, int y0, int x1, int y1, int hue, int l, int pen16)
 	int w, m, flat, nx, ny, mx, my, n = dl_n[dl_cur];
 	DLine *d;
 
-	if (l < 1) return;
+	if (l < (!dl_keep ? 1 : layer == LY_NODE ? 4 : 2)) return;       /* as linepi() */
 	if (l > 15) l = 15;
-	w = pen16 > 78643 ? mul16(pen16, (H << 16) / 480) : 65536;     /* pen > 1.2 */
+	w = pen16 > 78643 ? mul16(pen16, h480) : 65536;     /* pen > 1.2 */
 	m = w > 65536 ? 2 * 65536 + w : 65536;
 	flat = abs_(x1 - x0) >= abs_(y1 - y0);
 	nx = flat ? 65536 : m; ny = flat ? m : 65536; mx = ((W - 1) << 16) - nx; my = ((H - 1) << 16) - ny;

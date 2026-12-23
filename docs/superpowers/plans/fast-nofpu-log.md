@@ -440,3 +440,45 @@ against Task 7's run (which is also before the `sind`/`ss` change, about -2 %):
 Whole demo: scene 370 -> 354 ms a frame (-4.3 %, with the `sind`/`ss` change); mills+cities 41.2 ->
 35.0, nodes 46.4 -> 42.3, figures 10.3 -> 8.2 ms. A per-pattern STATS run varies by a few percent
 (patterns 9 and 10 went up). Kept: -2 % or better on the demo and up to -23 % in patterns 3-7.
+
+### Proposal 4: the line pipeline (7a-7c, 7e)
+
+- `linepi()` drops a line with both ends off the same side before the fog and the pen (exact: the
+  same test `line2i()` makes later); the fog by a reciprocal set once a frame (`mulhi` for the
+  `divs.l`, 1 lsb of 16.16); `pen` and `penw` converted only when they change; on the blitter path
+  (`dl_keep`) levels the layers do not show (under 4 on the node layer, 2 elsewhere) leave at once
+  (`linepi` and `line2i`); `line2i`'s H / 480 is set once a frame.
+- `outi()`: the outcode of a view-space point, 8 px out (plus the shear's band), before any divide;
+  used by proposal 2.
+- Not done: 7d (one reciprocal a point; the smallest).
+
+Frames: the same as before at 320x256 every 7th tick; `fix_test` worst level 0.0113 as before
+(7,874 lines counted, was 9,572: the off-screen ones now leave before the level is taken).
+
+| | parts sum (BENCHWAIT), run 1 / 2 |
+|---|---|
+| before (cccf7ff) | 324.4 / 324.4 ms |
+| proposal 4 | 322.6 / 322.6 ms (-0.6 %; links +1.4 ms, seaside -1.5, figures -1.5) |
+
+Whole demo (STATS): scene 354 -> 350 ms a frame (-1.1 %); per pattern -3.8 .. +4.9 %, within the
+run-to-run spread of a STATS run. Below the 2 % bar alone; kept with proposal 2, which uses its
+outcode and with it gains 3.9 %.
+
+### Proposal 2: seaside, dunes and polder in view space
+
+The shore frame's three axes go to view space once a frame (`shore_view`, 2.30); a row is its base
+plus s along the shore by addition, plus d and y by `mulhi` (6 a wave point, 3 a dune point, none
+for the polder), summed in 1/4096 m and rounded to 1/16 m. Each point gets its outcode; only points
+with a line that can show are divided (`projvi`), and a line with both ends off one side is not set
+up. The polder keeps the old path while the map wobbles (`wobon`).
+
+Precision against the frames before: median 0.00 %, worst 0.11 % (seaside) and 0.25 % (polder, every
+31st tick); soft against float median 0.00 %, worst 1.38 % (frame 49), as before.
+
+| | parts sum (BENCHWAIT), run 1 / 2 | seaside+maps | polder |
+|---|---|---|---|
+| proposal 4 | 322.6 / 322.6 ms | 39.2 | 10.7 |
+| + seaside rows | 313.6 / 313.7 ms | 29.6 | 10.8 |
+| + polder grid | 311.7 / 311.5 ms | 29.6 | 8.6 |
+
+Proposals 4 and 2 together: 324.4 -> 311.6 ms, -12.8 ms (-3.9 %). Kept.
