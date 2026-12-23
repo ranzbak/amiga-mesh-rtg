@@ -655,3 +655,70 @@ Under the 2 % bar: reverted, the patch kept in the scratchpad (t7/p9.patch). On 
 cost a point is mostly the instructions around the multiplies (an instruction takes about 0.7 us
 there, with both caches on: `CPU` says "68030 (INST: Cache Burst) (DATA: Cache NoBurst)"), so taking
 multiplies out of an integer path saves less than counting them suggests.
+
+### Paul's (b) and (c): fewer blits (not kept)
+
+- **(b) labels as blitter copies:** `glyph_lines()` (gfx.c) gives a character's strokes at the labels'
+  size (`H / 48`) rounded as `line2i()` rounds them; at start `amiga.c` draws the 96 characters once
+  into chip RAM (`glyph_build()`, the PC model of the line blit, 16 x 9 px each at H 256) and
+  `text()` puts a character that lies inside the screen into the list as one item (`w` 0): the feed
+  ORs it in with one A-shifted copy a plane (`D = A | C`, then BLTADAT back to 0x8000 for the lines).
+  Other sizes, wide pens and characters across an edge keep their strokes. The PC model
+  (`layer_draw()`) does the same. Layer frames of patterns 8-12 (every 24th tick) against the strokes:
+  every lit pixel within 1 px (worst 0.00 %), 3.2 % of the pixels not the same (the character's
+  origin rounded once, not each stroke end). Lines a frame 1,261 -> 1,087, blits 1,697 -> 1,485.
+  Emulator screenshots (BENCH SHOW) against the PC model: 0.00-1.60 % as before; the bench quit to
+  the shell cleanly.
+- **(c) the node layer's values by use:** a value costs a blit for each bit set; counted over the
+  demo, TEXT, GREY, AMBER and YELLOW are drawn most, so they get the one-bit values (`node_v[]`,
+  `node_hue[]` permuted; the colours are the same, only overlaps of two hues mix differently: 0.41 %
+  median, 1.14 % worst of the lit pixels change colour). Node-layer blits over the demo -12.6 %
+  (279,803 -> 244,620 by the count); patterns 8-12: blits 1,485 -> 1,399 a frame.
+
+| | before | (b) (2 runs) | (b) + (c) (2 runs) |
+|---|---|---|---|
+| bench total | 340.6 ms | 335.3 / 335.1 ms | 334.7 / 334.7 ms (-1.7 %) |
+| parts with labels | 275.7 ms | 271.7 / 271.6 ms | 271.5 / 271.8 ms (-1.5 %) |
+| labels | 14.8 ms | 11.2 ms | 11.1 ms |
+| lists | 58.1 ms | 56.8 ms | 56.4 ms |
+
+`STATS NOFPU AGA` with (b) + (c) against proposal 3: scene 250 -> 247 ms (-1.2 %); pattern 9 -6.3 %,
+11 -8.2 %, 22 -4.9 %, 4 -3.3 %, 7 -3.9 %; 12 +3.5 %, 16 +4.5 % (the frames a pattern differ between
+runs). Under the 2 % bar on the bench: not kept, the patch is in the scratchpad (t7/pbc.patch, 286
+lines). Worth taking if Paul weighs patterns 9 and 11 over the bench.
+
+Note on the bench sums: `labels` is its own bucket (PART 16), not part of `nodes`; the sums in the
+sections above leave it out (about 15 ms), so their percentages are on a total some 5 % too small.
+From here the sums include it.
+
+### Rest of the fixed-point conversion: ss() by a reciprocal (not kept)
+
+`ss(a, b, x)` as an inline wrapper passing `1 / (b - a)` (folded for constant ends, 82 calls) to an
+out-of-line step with no divide: bench 340.6 -> 341.7 ms, parts 275.7 -> 277.4 / 277.1 ms (+0.6 %).
+The larger code costs more than the divides it saves. Reverted.
+
+### Where it stands: the stop condition
+
+Still CPU-bound: the heaviest patterns take 400-590 ms of CPU a frame at 28 MHz against a budget of
+119 ms. The profile of the bench (27,071 samples at 4 kHz, the PROF build):
+
+| part | share |
+|---|---|
+| the blitter feed (`bq_start`: set-up and register writes a plane) | 15.3 % |
+| `line2i` (clip, list entry) | 11.1 % |
+| `linepi` (near cut, fog, pen) | 9.7 % |
+| `place()` (the nodes' places and poses: xfloat story code, `ss`, `heart`) | 5.9 % |
+| `links()` + `arcv` + `visv` | 6.8 % |
+| `projvi` + `viewi` | 6.1 % |
+| `seaside()` | 3.2 % |
+| `node()` + `npt` | 4.8 % |
+| `ss` | 2.5 % |
+| `text`, `line2`, `linep` (xfloat line entries) | 4.2 % |
+| `palette()` | 1.8 % |
+| `outliner()` | 1.5 % |
+
+A line costs about the same to get from the scene into the list (`linepi` + `line2i`) as to feed to
+the blitter. What is left of the maths is spread thin: no part outside the line path is over 6 %.
+On the e4 an instruction takes about 0.7 us with both caches on (fast RAM as Zorro III in the
+cycle-exact emulation); a real 50 MHz 68030 card with its own 32-bit RAM may run the same code
+noticeably faster than the 28/50 scaling of e4 says, which only a run on that card can show.
