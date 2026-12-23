@@ -796,3 +796,70 @@ noticeably faster than the 28/50 scaling of e4 says, which only a run on that ca
   node, links), no crash (the run ended with the demo still running, so no rc).
 - FPU copies: `Mesh BENCH` on e1 **366/50 s** (Task 1: 365), on 882 **301/50 s** (Task 1: 301), both
   within 2 %.
+
+## The system taken over on AGA (Paul 12-23)
+
+The usual OS-friendly takeover of the bootcamp notes (`08_graphics/views.md` "restore the system View
+first", `copper_programming.md` "games: own COP1LC"), in `amiga.c` `sys_off()`/`sys_on()`:
+
+- Before: the screen, its three buffers and the music opened as before. The screen's own copper list
+  (`ActiView->LOFCprList`, 571 moves: the 8 colour banks, BPLCON0-4, DIW/DDF, BPL1MOD/2MOD -8, FMODE 3,
+  the plane pointers) is copied three times into chip RAM, a copy a buffer, with its plane pointers,
+  the 8 SPRxCTL cleared in front and its top WAIT left out (the colours load from line 0, not 34). So the
+  display window, fetch and FMODE are what graphics.library chose, PAL or NTSC. An interlaced view or
+  buffers of other layouts keep the OS path.
+- Then `LoadView(NULL)` + `WaitTOF` x2, `OwnBlitter` + `WaitBlit`, `Forbid`; INTENA, DMACON, ADKCON,
+  INTREQ saved; VBR by `Supervisor()` (68010+); INTENA off, DMA off but the audio channels; level 2
+  and 6 vectors ours; COP1LC our list; DMA on: raster, copper, blitter (no sprites); INTENA: PORTS and
+  EXTER only.
+- Level 2: CIA-A's serial port, the key and its handshake (SPMODE out for 3 lines, 190 us); F10, ESC
+  and CTRL-C quit. Level 6: CIA-B, the music's timer (the player's three phases, as before) and the
+  clock. When the CIA has no flag set (an expansion on INT2/INT6, e.g. the A1200's IDE) the handler
+  jumps on to the OS's vector, so a disk interrupt is still served. CIA flags that are not ours (timer.device
+  on CIA-A) are kept and given back with `SetICR()` after `Permit`.
+- The mouse buttons (CIA-A PRA bit 6, POTINP bit 10) are sampled in the level 6 handler, 150 times a
+  second: polled once a frame a 150 ms click was missed (a frame is 150-600 ms).
+- A frame is shown by writing its palette into its list (the bank and LOCT moves the list has) and
+  COP1LC: it shows from the next vertical blank, palette and planes together. No VBL handler.
+- STATS and BENCH time with the second CIA-B timer (continuous, 0xffff, its underflows counted in the
+  level 6 handler); `timer.device` is not used while the OS is off. BENCH's 20 ms figure comes from it
+  then (DateStamp does not run). Everything is printed after `sys_on()`.
+- `sys_on()` (also from `cleanup()`, so every way out): interrupts off, blitter idle, the clock stopped,
+  vectors, COP1LC = `GfxBase->copinit`, DMACON, ADKCON, INTREQ, INTENA back, `Permit`, the CIA flags,
+  `LoadView(saved)` + `WaitTOF` x2, `RethinkDisplay`, `DisownBlitter`. The caches are not touched.
+- `OSAGA` keeps the OS-friendly path; `-DPROF` builds use it (the sampler takes CIA-B timer B through
+  the OS).
+- Found on the way, also in the OS path: a Shell runs Mesh in its own process and Mesh never gave its
+  two signals back; the 8th run in one Shell said "No signal.". `cleanup()` frees them now.
+
+Pictures: `BENCH SHOW NOFPU AGA` on e4, 12 screenshots, own vs OSAGA: 0 differing pixels in all 12 (the
+PC model: 0.00-1.66 %, as before). `BENCH SHOW AGA` (the FPU c2p path) on e1: 11 of 12 identical, the
+12th caught both runs while the bench draws into the shown buffer (two different moments of the same
+frame; the bench's c2p draws into the visible buffer by design).
+
+Speed (e4, whole demo `STATS NOFPU AGA`): 624 -> 639 frames; scene 250 -> 244 ms a frame; cpu ms a frame
+per pattern -0.7 to -5.8 % (one +2.2 %, pattern 16, within a STATS run's spread), median -2.9 %:
+
+| pattern | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cpu ms, OS | 170 | 146 | 175 | 240 | 276 | 274 | 221 | 300 | 423 | 442 | 482 | 563 | 467 | 245 | 228 | 250 | 412 | 396 | 383 | 395 | 512 | 600 | 455 | 439 | 445 |
+| cpu ms, own | 170 | 145 | 170 | 232 | 268 | 265 | 216 | 290 | 416 | 430 | 464 | 547 | 449 | 238 | 224 | 243 | 421 | 387 | 367 | 380 | 496 | 565 | 437 | 427 | 436 |
+| fps 50 MHz est., own | 10.5 | 12.3 | 10.5 | 7.7 | 6.6 | 6.7 | 8.3 | 6.1 | 4.3 | 4.1 | 3.8 | 3.2 | 3.9 | 7.5 | 8.0 | 7.3 | 4.2 | 4.6 | 4.8 | 4.7 | 3.6 | 3.1 | 4.0 | 4.1 | 4.0 |
+
+`BENCH NOFPU AGA` e4: 202 -> 198/50 s. FPU copies on AGA (c2p, 8 planes), two runs each: e1 (68040)
+297, 297 -> 292, 292/50 s (-1.7 %); 882 (68030 + 68882) 245, 245 -> 241, 241/50 s (-1.6 %).
+
+Quit tests (FS-UAE driven by xdotool, `initial_input_grab`; a Startup-Sequence runs Mesh 9 times in one
+Shell, `C:Avail` after each; Workbench: LoadWB with 9 copies in WBStartup, run one after the other):
+
+| | e4 (A1200, 68030, no FPU: blitter path) | e1 (A4000/040: FPU c2p path) |
+|---|---|---|
+| Shell: ESC x3, CTRL-C x3, mouse x3 | 9 of 9 quit, rc 0; chip free 2,032,608 after every run (2,074,168 before the first: the same step the OS path has), fast the same; typing in the Shell afterwards works | 9 of 9, rc 0; chip 2,013,608 after every run; typing works |
+| Workbench (no Picasso96 board, so AGA): the same 9 | 9 of 9; Workbench redraws, the pointer moves | 9 of 9; the same |
+| `LOOP FROM 24` | pattern 24, then the demo from the top, ESC: rc 0 | |
+| Mesh.adf (packed Mesh with this change) | boots into the demo, a click quits, the CLI takes keys | |
+
+No guru in any run. F10: FS-UAE in Xephyr passes F10 from xdotool only now and then, in the OS path
+just as in ours (1 of 3 in both, also held 0.3 s); ESC goes through the same branch of the handler
+(`key()`), so F10 is not shown separately. Run 8 of the first Shell test said "No signal.": the signals
+fix above. `tools/test.sh` and `baseline.sh check`: ok.

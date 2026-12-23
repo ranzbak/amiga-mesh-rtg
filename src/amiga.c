@@ -10,6 +10,7 @@
 #include <hardware/custom.h>
 #include <hardware/cia.h>
 #include <hardware/dmabits.h>
+#include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/intuition.h>
@@ -81,6 +82,7 @@ static int timer = -1;                          /* 0 A, 1 B */
 static struct Task *me;
 static ULONG tickmask;
 static u8 *chipmod;
+static int own;                                 /* 1: the OS is off (AGA), see sys_off() */
 
 static void latch(unsigned v)
 {
@@ -106,7 +108,7 @@ static void irq(void)
 			custom->aud[i].ac_vol = c->vol;
 		}
 		latch(SHORTP);
-		Signal(me, tickmask);
+		if (!own) Signal(me, tickmask);
 		break;
 	case 1:
 		custom->dmacon = DMAF_SETCLR | on;
@@ -226,8 +228,9 @@ static void palette_of(const u8 *p)
 
 static int bl;                                  /* AGA without FPU: the blitter draws the list into the planes */
 static u8 lpal[2][768];                         /* the layers' palette of each list */
-static void palette(void) { if (!bl) palette_of(pal); }
+static void palette(void) { if (!bl && !own) palette_of(pal); }     /* own: show() */
 
+static void show(int b, const u8 *p);
 /* the blitter path: show the buffer of the last list (its palette with it), queue this list into buffer b */
 static int bshow = -1, blist, by0[3], by1[3], bmask[3];
 static void blitter(int b)
@@ -235,8 +238,8 @@ static void blitter(int b)
 	int u[3];
 	bq_wait();
 	if (bshow >= 0) {
-		while (!ChangeScreenBuffer(scr, sb[bshow])) WaitTOF();
-		palette_of(lpal[blist]);
+		if (own) show(bshow, lpal[blist]);
+		else { while (!ChangeScreenBuffer(scr, sb[bshow])) WaitTOF(); palette_of(lpal[blist]); }
 	}
 	layer_palette(pal, lpal[dl_cur]);
 	bq_start(sb[b]->sb_BitMap, dl[dl_cur], dl_n[dl_cur], by0[b], by1[b], bmask[b], u);     /* u: what it will need cleared, three frames on */
@@ -292,11 +295,193 @@ static void planar(struct BitMap *bm, u8 *w)
 	}
 }
 
-/* STATS: E clock ticks spent in scene, copy, palette and show; 0 without timer.device */
-static ULONG ph[5];
+/* ------------------------------------------------- AGA: the system taken over
+   The usual OS-friendly takeover (amiga-bootcamp 08_graphics/views.md, copper_programming.md): the
+   screen opened as before, then LoadView(NULL), OwnBlitter, Forbid, all interrupts off and our own
+   level 2 (keyboard) and 6 (CIA-B: music, clock) handlers; a copper list for each buffer, copied from
+   the screen's own list (so the same display window, fetch and FMODE, PAL or NTSC) with that buffer's
+   planes, and the palette rewritten in it. A frame shows from the next vertical blank by COP1LC.
+   sys_on() puts all of it back. OSAGA: the OS-friendly path. */
+static ULONG ph[5];                             /* STATS: E clock ticks spent in scene, copy, palette and show; [4]: a second */
+static UWORD *cl[3];                            /* chip: the copper lists */
+static ULONG clsize, *vec, old2, old6;
+static UWORD s_intena, s_dmacon, s_adkcon, s_intreq;
+static struct View *oldview;
+static struct Library *ciaares;
+static struct Interrupt clkint;
+static int ctimer = -1;                         /* the clock's CIA-B timer */
+static volatile ULONG chi;                      /* its underflows */
+static volatile UBYTE quitkey, ctrl, lostA, lostB;   /* lost: CIA flags the OS gets back */
+
+static void key(void)                           /* a key from CIA-A's serial port, then the handshake */
+{
+	UBYTE k = ~ciaa->ciasdr, l;
+	int n;
+	ciaa->ciacra |= CIACRAF_SPMODE;
+	k = k >> 1 | k << 7;                    /* the code, bit 7: up */
+	for (l = custom->vhposr >> 8, n = 0; n < 3; )   /* 3 lines, 190 us: over the 85 the keyboard needs */
+		if ((UBYTE)(custom->vhposr >> 8) != l) { l = custom->vhposr >> 8; n++; }
+	ciaa->ciacra &= ~CIACRAF_SPMODE;
+	if ((k & 0x7f) == 0x63) ctrl = !(k & 0x80);     /* CTRL */
+	else if (k == 0x59 || k == 0x45 || (k == 0x33 && ctrl)) quitkey = 1;     /* F10, ESC, CTRL-C */
+}
+static void mouse(void)                         /* a mouse button pressed (not one held from the start): quit */
+{
+	static int held = -1;
+	int m = !(ciaa->ciapra & CIAF_GAMEPORT0) || !(custom->potinp & 0x400);
+	if (m && !held) quitkey = 1;
+	held = m;
+}
+static __attribute__((used)) int lev2(void)     /* 1: not the CIA, the OS's servers take it (an expansion on INT2) */
+{
+	UBYTE icr = ciaa->ciaicr;
+	if (!(icr & 0x1f)) return 1;
+	if (icr & CIAICRF_SP) key();
+	lostA |= icr & 0x17;
+	custom->intreq = INTF_PORTS; custom->intreq = INTF_PORTS;
+	return 0;
+}
+static __attribute__((used)) int lev6(void)
+{
+	UBYTE icr = ciab->ciaicr, m = timer >= 0 ? 1 << timer : 0, c = ctimer >= 0 ? 1 << ctimer : 0;
+	if (!(icr & 0x1f)) return 1;
+	if (icr & m) irq();
+	if (icr & c) chi++;
+	mouse();                                /* 150 times a second with the music: a click is shorter than a frame */
+	lostB |= icr & 0x1f & ~(m | c);
+	custom->intreq = INTF_EXTER; custom->intreq = INTF_EXTER;
+	return 0;
+}
+static void clk_irq(void) { }
+/* the handlers' entries: C for the work, the OS's vector when it is not ours; VBR by Supervisor() */
+extern UBYTE l2stub[], l6stub[], getvbr[];
+static __attribute__((used, noinline)) void stubs(void)
+{
+	__asm__ volatile(
+		"bra.w 9f\n"
+		".globl l2stub\nl2stub: movem.l %%d0-%%d1/%%a0-%%a1,-(%%sp)\n jsr %c0\n tst.l %%d0\n movem.l (%%sp)+,%%d0-%%d1/%%a0-%%a1\n"
+		" bne.s 1f\n rte\n1: move.l %2,-(%%sp)\n rts\n"
+		".globl l6stub\nl6stub: movem.l %%d0-%%d1/%%a0-%%a1,-(%%sp)\n jsr %c1\n tst.l %%d0\n movem.l (%%sp)+,%%d0-%%d1/%%a0-%%a1\n"
+		" bne.s 2f\n rte\n2: move.l %3,-(%%sp)\n rts\n"
+		".globl getvbr\ngetvbr: movec %%vbr,%%d0\n rte\n"
+		"9:\n" : : "i"(lev2), "i"(lev6), "m"(old2), "m"(old6));
+}
+
+static ULONG cclock(void)                       /* the E clock from the CIA-B timer and its underflows */
+{
+	volatile UBYTE *hi = ctimer ? &ciab->ciatbhi : &ciab->ciatahi, *lo = ctimer ? &ciab->ciatblo : &ciab->ciatalo;
+	UWORD t1, t2;
+	ULONG h;
+	UBYTE a, b;
+	do {                                    /* t1 just after an underflow: its interrupt may still come */
+		do { a = *hi; t1 = a << 8 | *lo; b = *hi; } while (a != b);
+		h = chi;
+		do { a = *hi; t2 = a << 8 | *lo; b = *hi; } while (a != b);
+	} while (t2 > t1 || t1 > 0xfff0);
+	return h << 16 | (UWORD)~t1;
+}
+
+static void cop_palette(UWORD *l, const u8 *p)  /* 256 colours into a list's colour moves, by its BPLCON3 banks */
+{
+	int bank = 0, lo = 0;
+	for (; *l != 0xffff; l += 2) {
+		UWORD r = *l;
+		if (r == 0x106) { bank = l[1] >> 13; lo = l[1] >> 9 & 1; }
+		else if (r >= 0x180 && r < 0x1c0) {
+			const u8 *c = p + 3 * (bank * 32 + (r - 0x180) / 2);
+			l[1] = lo ? (c[0] & 15) << 8 | (c[1] & 15) << 4 | (c[2] & 15) : (c[0] >> 4) << 8 | (c[1] >> 4) << 4 | c[2] >> 4;
+		}
+	}
+}
+static void show(int b, const u8 *p) { cop_palette(cl[b], p); custom->cop1lc = (ULONG)cl[b]; }
+
+/* 0: not taken over, the OS path stays (an interlaced view, other buffer layouts, no chip RAM, no CIA-B timer for the clock) */
+static int sys_off(int clock)
+{
+	struct cprlist *c;
+	UWORD *s;
+	int i, n, b, k;
+	oldview = GfxBase->ActiView;
+	if (!oldview || !(c = oldview->LOFCprList) || oldview->SHFCprList) return 0;
+	for (b = 0; b < 3; b++) if (sb[b]->sb_BitMap->BytesPerRow != sb[0]->sb_BitMap->BytesPerRow) return 0;
+	s = c->start; n = c->MaxCount;
+	if (*s & 1 && !(s[1] & 1)) { s += 2; n--; }     /* the wait for the screen's top: ours start at line 0 */
+	for (i = 0; i < n && !(s[2 * i] == 0xffff && s[2 * i + 1] == 0xfffe); i++) ;
+	if (i == n) return 0;
+	clsize = (8 + i + 1) * 4;
+	for (b = 0; b < 3; b++) {
+		UWORD *d = cl[b] = AllocMem(clsize, MEMF_CHIP);
+		if (!d) return 0;
+		for (k = 0; k < 8; k++) { *d++ = 0x142 + 8 * k; *d++ = 0; }   /* SPRxCTL: no sprite armed, sprite DMA is off */
+		for (k = 0; k < i; k++) {
+			UWORD r = s[2 * k], v = s[2 * k + 1];
+			if (!(r & 1) && r >= 0xe0 && r < 0x100) {       /* BPLxPTH/L: this buffer's planes */
+				ULONG a = (ULONG)sb[b]->sb_BitMap->Planes[(r - 0xe0) >> 2];
+				v = r & 2 ? a : a >> 16;
+			}
+			*d++ = r; *d++ = v;
+		}
+		*d++ = 0xffff; *d++ = 0xfffe;
+	}
+	if (!(ciaares = OpenResource((STRPTR)"ciaa.resource"))) return 0;
+	if (clock) {                            /* the clock: the CIA-B timer the music does not have */
+		if (!ciares && !(ciares = OpenResource((STRPTR)"ciab.resource"))) return 0;
+		clkint.is_Node.ln_Type = NT_INTERRUPT; clkint.is_Node.ln_Name = "Mesh clock"; clkint.is_Code = (void (*)())clk_irq;
+		for (b = 0; b < 2 && ctimer < 0; b++) if (b != timer && !AddICRVector(ciares, b ? CIAICRB_TB : CIAICRB_TA, &clkint)) ctimer = b;
+		if (ctimer < 0) return 0;
+	}
+	CacheClearU();
+	quitkey = ctrl = lostA = lostB = 0; chi = 0;
+	ph[4] = SysBase->ex_EClockFrequency;
+	LoadView(NULL); WaitTOF(); WaitTOF();
+	OwnBlitter(); WaitBlit();
+	Forbid();
+	s_intena = custom->intenar; s_dmacon = custom->dmaconr; s_adkcon = custom->adkconr; s_intreq = custom->intreqr;
+	vec = SysBase->AttnFlags & AFF_68010 ? (ULONG *)Supervisor((ULONG (*)())getvbr) : 0;
+	custom->intena = 0x7fff;
+	custom->intreq = 0x7fff; custom->intreq = 0x7fff;
+	custom->dmacon = DMAF_ALL & ~DMAF_AUDIO;        /* the music keeps its channels */
+	old2 = vec[0x68 / 4]; old6 = vec[0x78 / 4];
+	vec[0x68 / 4] = (ULONG)l2stub; vec[0x78 / 4] = (ULONG)l6stub;
+	custom->cop1lc = (ULONG)cl[0]; custom->copjmp1 = 0;
+	custom->dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_RASTER | DMAF_COPPER | DMAF_BLITTER;
+	if (ctimer >= 0) {                      /* continuous, E clock, 0xffff */
+		if (ctimer) { ciab->ciacrb &= 0x80; ciab->ciatblo = 0xff; ciab->ciatbhi = 0xff; ciab->ciacrb |= CIACRBF_LOAD | CIACRBF_START; }
+		else { ciab->ciacra &= 0xc0; ciab->ciatalo = 0xff; ciab->ciatahi = 0xff; ciab->ciacra |= CIACRAF_LOAD | CIACRAF_START; }
+	}
+	own = bq_own = 1;
+	custom->intena = INTF_SETCLR | INTF_INTEN | INTF_PORTS | INTF_EXTER;
+	return 1;
+}
+
+static void sys_on(void)
+{
+	if (!own) return;
+	custom->intena = 0x7fff;
+	(void)custom->dmaconr; while (custom->dmaconr & DMAF_BLTDONE) ;
+	if (ctimer > 0) ciab->ciacrb &= ~CIACRBF_START; else if (!ctimer) ciab->ciacra &= ~CIACRAF_START;
+	own = bq_own = 0;
+	vec[0x68 / 4] = old2; vec[0x78 / 4] = old6;
+	custom->cop1lc = (ULONG)GfxBase->copinit;
+	custom->dmacon = DMAF_ALL & ~DMAF_AUDIO;
+	custom->dmacon = DMAF_SETCLR | (s_dmacon & DMAF_ALL & ~DMAF_AUDIO);
+	custom->adkcon = 0x7fff; custom->adkcon = INTF_SETCLR | s_adkcon;
+	custom->intreq = 0x7fff; custom->intreq = INTF_SETCLR | s_intreq;
+	custom->intena = INTF_SETCLR | s_intena;
+	Permit();
+	if (lostA) SetICR(ciaares, CIAICRF_SETCLR | lostA);     /* timers and the rest the OS's handlers missed */
+	if (lostB) SetICR(ciares, CIAICRF_SETCLR | lostB);
+	LoadView(oldview); WaitTOF(); WaitTOF();
+	RethinkDisplay();
+	DisownBlitter();
+	if (ctimer >= 0) RemICRVector(ciares, ctimer ? CIAICRB_TB : CIAICRB_TA, &clkint);
+	ctimer = -1;
+}
+
 static ULONG eclock(void)
 {
 	struct EClockVal v;
+	if (own) return ctimer >= 0 ? cclock() : 0;
 	if (!TimerBase) return 0;
 	ph[4] = ReadEClock(&v);                 /* ticks a second */
 	return v.ev_lo;
@@ -314,7 +499,7 @@ static void parts(long frames)                  /* STATS without FPU: ms a frame
 	}
 }
 
-static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop, int bench, int show)
+static const char *run(int hires, int stats, int from, int nofpu, int useaga, int loop, int bench, int show4, int osaga)
 {
 	static struct RastPort rp;
 	static UWORD frames[DEMO_TICKS / PATTERN_TICKS];
@@ -351,7 +536,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	if (!(chipmod = AllocMem(smp, MEMF_CHIP))) return "Not enough chip RAM for the music.";
 	CopyMem((APTR)module, chipmod, smp);
 	if (!mod_init(chipmod, smp)) return "Bad module.";
-	for (i = 0; i < (bench && !show ? DEMO_TICKS : bench ? 0 : from * PATTERN_TICKS) && i < DEMO_TICKS; i++) mod_tick();   /* BENCH: as after the end */
+	for (i = 0; i < (bench && !show4 ? DEMO_TICKS : bench ? 0 : from * PATTERN_TICKS) && i < DEMO_TICKS; i++) mod_tick();   /* BENCH: as after the end */
 	if (!bl) {                              /* the chunky buffer: not on the blitter path */
 		if (!(fbmem = AllocVec((long)W * H + 16, MEMF_ANY | MEMF_CLEAR)) ||
 		    !(cell = AllocVec((long)W * H / 16, MEMF_ANY | MEMF_CLEAR))) return "Not enough memory.";
@@ -393,9 +578,14 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 	SetTaskPri(me, 5);
 	if (stats && !OpenDevice((STRPTR)TIMERNAME, UNIT_ECLOCK, &treq.tr_node, 0)) TimerBase = treq.tr_node.io_Device;
 	if (TimerBase && !fpu) { sc_clock = eclock; eclock(); }
+#ifdef PROF
+	osaga = 1;                              /* the sampler takes CIA-B timer B through the OS */
+#endif
+	if (!bench && !music_start()) return "Both CIA-B timers are in use.";
+	if (aga && !osaga) sys_off(stats || bench);      /* 0: the OS-friendly path */
 	if (bench) {                            /* 12 fixed frames, the music stopped: the time in 20 ms ticks */
 		struct DateStamp d0, d1;
-		LONG r[2], mt = 0;
+		LONG r[2], mt = 0, took;
 		DateStamp(&d0);
 #ifdef PROF
 		prof_start();
@@ -403,7 +593,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		t0 = eclock();
 		for (i = 0; i < 12; i++) {
 			long t = 300 + i * 790;
-			if (show) while (mt <= t) { mod_tick(); mt++; }    /* SHOW: the music as the PC has it at that tick */
+			if (show4) while (mt <= t) { mod_tick(); mt++; }    /* SHOW: the music as the PC has it at that tick */
 			if (fpu == 1) scene_draw(t); else if (fpu) f881_scene_draw(t); else soft_scene_draw(t);
 			if (bl) {
 #ifdef BENCHWAIT
@@ -415,20 +605,24 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 				sc_t[17] += eclock() - w0;
 #endif
 			}
-			else if (aga) planar(sb[0]->sb_BitMap, was[0]); else blit(sb[0]->sb_BitMap);
+			else if (aga) { planar(sb[0]->sb_BitMap, was[0]); if (own) show(0, pal); }
+			else blit(sb[0]->sb_BitMap);
 			palette();
-			if (show) {                     /* each frame 4 s on the screen, for screenshots */
-				if (bl) { bq_wait(); while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF(); palette_of(lpal[blist]); }
-				Delay(200);
+			if (show4) {                    /* each frame 4 s on the screen, for screenshots */
+				if (bl) { bq_wait(); if (own) show(b, lpal[blist]); else { while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF(); palette_of(lpal[blist]); } }
+				if (own) { ULONG s = eclock(); while (eclock() - s < 4 * ph[4]) ; }
+				else Delay(200);
 			}
 		}
-		if (bl) { bq_wait(); while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF(); palette_of(lpal[blist]); }
+		if (bl) { bq_wait(); if (own) show(b, lpal[blist]); else { while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF(); palette_of(lpal[blist]); } }
 		sc_t[15] = eclock() - t0;
+		took = own;
+		sys_on();
 #ifdef PROF
 		prof_stop();
 #endif
 		DateStamp(&d1);
-		r[0] = ((d1.ds_Days - d0.ds_Days) * 1440 + d1.ds_Minute - d0.ds_Minute) * 3000 + d1.ds_Tick - d0.ds_Tick; r[1] = fpu;
+		r[0] = took ? (LONG)(sc_t[15] * 50 / ph[4]) : ((d1.ds_Days - d0.ds_Days) * 1440 + d1.ds_Minute - d0.ds_Minute) * 3000 + d1.ds_Tick - d0.ds_Tick; r[1] = fpu;
 		VPrintf((STRPTR)"bench: 12 frames in %ld/50 s (fpu %ld)\n", r);
 		parts(12);
 #ifdef BENCHWAIT
@@ -441,14 +635,18 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 #endif
 		return 0;
 	}
-	if (!music_start()) return "Both CIA-B timers are in use.";
 
 	for (;;) {
 		struct IntuiMessage *m;
 		int quit = 0;
+		if (own) {                              /* no signals: the keys and the mouse from our handler and the ports */
+			while ((now = mod_ticks) == last && !(quit = quitkey)) ;
+			quit |= quitkey;
+		} else {
 		while ((now = mod_ticks) == last)
 			if (Wait(tickmask | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) quit = 1;
 		if (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) quit = 1;     /* a slow frame never waits above */
+		}
 		while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
 			if ((m->Class == IDCMP_VANILLAKEY && m->Code == 27) || (m->Class == IDCMP_RAWKEY && m->Code == 0x59) ||  /* ESC, F10 */
 			    (m->Class == IDCMP_MOUSEBUTTONS && !(m->Code & IECODE_UP_PREFIX))) quit = 1;
@@ -478,7 +676,8 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 			t1 = eclock(); ph[1] += t1 - t0; t0 = t1;
 			palette();
 			t1 = eclock(); ph[2] += t1 - t0; t0 = t1;
-			while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
+			if (own) show(b, pal);
+			else while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
 		}
 		if (!aga) {
 			rp.BitMap = sb[b == 2 ? 0 : b + 1]->sb_BitMap;
@@ -487,6 +686,7 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 		ph[3] += eclock() - t0;
 		frames[now / PATTERN_TICKS]++; drawn++;
 	}
+	sys_on();
 	music_stop();
 	if (stats && drawn) {
 		LONG a[4];
@@ -516,7 +716,10 @@ static const char *run(int hires, int stats, int from, int nofpu, int useaga, in
 static void cleanup(void)
 {
 	int i;
+	sys_on();                                       /* a no-op unless the OS is off */
 	music_stop();                                   /* a no-op unless it runs */
+	if (tickmask) { FreeSignal(__builtin_ctz(tickmask)); tickmask = 0; }   /* a Shell runs Mesh in its own process: give them back */
+	bq_free();
 	if (bl) bq_wait();                              /* the blitter is done with the planes before they go */
 	if (scr && sb[0]) while (!ChangeScreenBuffer(scr, sb[0])) WaitTOF();
 	for (i = 2; i >= 0; i--) if (sb[i]) FreeScreenBuffer(scr, sb[i]);
@@ -525,6 +728,7 @@ static void cleanup(void)
 	if (chipmod) FreeMem(chipmod, module_end - module);
 	if (blank) FreeVec(blank);
 	for (i = 0; i < 3; i++) if (was[i]) FreeVec(was[i]);
+	for (i = 0; i < 3; i++) if (cl[i]) { FreeMem(cl[i], clsize); cl[i] = 0; }
 	if (cell) FreeVec(cell);
 	if (fbmem) FreeVec(fbmem);
 	if (P96Base) CloseLibrary(P96Base);
@@ -536,7 +740,7 @@ int go(void)
 	struct Process *pr;
 	struct Message *wb = 0;
 	struct RDArgs *ra = 0;
-	LONG arg[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+	LONG arg[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	const char *err = 0;
 	int rc = 20;
 
@@ -547,10 +751,10 @@ int go(void)
 	IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39);
 	GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39);
 	if (DOSBase && IntuitionBase && GfxBase) {
-		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S,BENCH/S,SHOW/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
+		if (!wb && !(ra = ReadArgs((STRPTR)"HIRES/S,STATS/S,FROM/N,NOFPU/S,AGA/S,LOOP/S,BENCH/S,SHOW/S,OSAGA/S", arg, NULL))) PrintFault(IoErr(), (STRPTR)"Mesh");
 		else {
 			BYTE pri = pr->pr_Task.tc_Node.ln_Pri;
-			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5], arg[6] && !wb, arg[7] && !wb);
+			err = run(arg[0], arg[1] && !wb, arg[2] ? *(LONG *)arg[2] : 0, arg[3], arg[4], arg[5], arg[6] && !wb, arg[7] && !wb, arg[8]);
 			cleanup();
 			SetTaskPri((struct Task *)pr, pri);
 			rc = err ? 10 : 0;

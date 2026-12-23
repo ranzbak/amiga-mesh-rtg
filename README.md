@@ -49,7 +49,7 @@ unpacking take about 80 s on a 68030 at 28 MHz, while the screen flickers.
 
 ESC, F10, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 
-    Mesh [HIRES] [STATS] [FROM <pattern>] [NOFPU] [AGA] [LOOP]
+    Mesh [HIRES] [STATS] [FROM <pattern>] [NOFPU] [AGA] [LOOP] [OSAGA]
 
 | option | meaning |
 |---|---|
@@ -60,6 +60,7 @@ ESC, F10, a mouse button or CTRL-C ends the demo. From a Shell it has options:
 | `NOFPU` | use the engine for a CPU without FPU |
 | `AGA` | use the AGA chipset, also when Picasso96 is there |
 | `LOOP` | play the demo again and again, until it is ended |
+| `OSAGA` | on AGA, leave the system running (by default Mesh takes the machine over while it plays and gives it back at the end) |
 
 ## Build
 

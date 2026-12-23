@@ -7,15 +7,12 @@
 #include <hardware/blit.h>
 #include <hardware/dmabits.h>
 #include <graphics/gfx.h>
-#include <devices/timer.h>
 #include <proto/exec.h>
 #include <proto/graphics.h>
-#include <proto/timer.h>
 #include "layers.h"
 #include "blit.h"
 
 #define CU ((volatile struct Custom *)0xdff000)
-extern struct Device *TimerBase;
 
 static struct {
 	struct bltnode n;
@@ -31,13 +28,9 @@ static struct {
 	ULONG t0, t1, last;                         /* E clock at the start and the end, the last list's time (STATS) */
 } q;
 unsigned long bq_sum;
-unsigned long bq_eclock(void)
-{
-	struct EClockVal e;
-	if (!TimerBase) return 0;
-	ReadEClock(&e);
-	return e.ev_lo;
-}
+int bq_own;
+extern unsigned long (*sc_clock)(void);
+static unsigned long bq_eclock(void) { return sc_clock ? sc_clock() : 0; }     /* amiga.c's E clock, also with the OS off */
 
 #ifdef BLITQ
 /* the next line with a plane to draw: its set-up in q.bl, its planes in q.v */
@@ -106,6 +99,7 @@ static long count(const DLine *l, int n)
 
 #endif
 
+void bq_free(void) { if (q.sig) FreeSignal(__builtin_ctz(q.sig)); q.sig = 0; }
 int bq_init(void)
 {
 	int s = AllocSignal(-1);
@@ -127,7 +121,7 @@ void bq_start(struct BitMap *bm, const DLine *l, int n, int clear_y0, int clear_
 	int bpr = bm->BytesPerRow, words = (GetBitMapAttr(bm, BMA_WIDTH) + 15) >> 4, m, pass, y0 = 32767, y1 = -1;
 	BlitLine b;
 	q.last = q.t1 - q.t0; q.t0 = bq_eclock();
-	OwnBlitter(); WaitBlit();
+	if (!bq_own) { OwnBlitter(); WaitBlit(); }
 	if (clear_y1 >= clear_y0)
 		for (m = clear_mask & 255; m; m &= m - 1) {
 			bwait(c);
@@ -158,7 +152,7 @@ void bq_start(struct BitMap *bm, const DLine *l, int n, int clear_y0, int clear_
 		}
 	}
 	bwait(c);
-	DisownBlitter();
+	if (!bq_own) DisownBlitter();
 	used[0] = y0; used[1] = y1; used[2] = m;
 	q.t1 = bq_eclock(); bq_sum += q.t1 - q.t0;
 }
